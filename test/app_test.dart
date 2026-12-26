@@ -108,6 +108,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.textContaining('Tarayıcı açılamadı'), findsOneWidget);
+    expect(find.textContaining('no Play services'), findsOneWidget);
     await tester.pumpAndSettle(const Duration(seconds: 5));
     await tester.tap(find.text('Tara'));
     await tester.pump();

@@ -69,7 +69,8 @@ class _HomePageState extends State<HomePage> {
         debugPrint('Scan failed: $error\n$stack');
         _notify(
           'Tarayıcı açılamadı. İlk kullanımda internet ve Google Play '
-          'hizmetleri gerekir. Biraz sonra yeniden dene.',
+          'hizmetleri gerekir. Biraz sonra yeniden dene.\n'
+          'Ayrıntı: ${scanErrorDetail(error)}',
         );
         return;
       }

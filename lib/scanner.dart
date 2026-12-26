@@ -30,3 +30,11 @@ Future<ScanResult?> scanWithMlKit() async {
     await scanner.close();
   }
 }
+
+/// Short technical reason, so that a screenshot is enough to find the cause.
+String scanErrorDetail(Object error) {
+  final text = error is PlatformException
+      ? '${error.code}: ${error.message}'
+      : '$error';
+  return text.length <= 160 ? text : '${text.substring(0, 160)}…';
+}

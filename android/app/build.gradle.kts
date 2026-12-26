@@ -49,6 +49,10 @@ android {
 
     buildTypes {
         release {
+            // Shrinking strips the constructor that ML Kit creates by reflection,
+            // and then the scanner cannot start.
+            isMinifyEnabled = false
+            isShrinkResources = false
             // Without the real key the APK works, but cannot update an installed app.
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
