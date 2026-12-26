@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:camera_platform_interface/camera_platform_interface.dart'
     show CameraException;
@@ -77,6 +78,10 @@ class _CardPageState extends State<CardPage> {
   bool _mustLeave = false;
   int _gone = 0;
 
+  /// What the front looked like, to notice that the card has been turned.
+  Float64List? _frontLook;
+  Float64List? _seen;
+
   CardFrame get _frame => CardFrame(_part * _camera!.aspectRatio);
 
   @override
@@ -137,10 +142,25 @@ class _CardPageState extends State<CardPage> {
     _last = card;
 
     if (_mustLeave) {
-      _gone = place == CardPlace.inPlace ? 0 : _gone + 1;
-      if (_gone >= 4) setState(() => _mustLeave = false);
+      // A card that is turned quickly is in place again before the camera has
+      // seen the empty table.
+      final front = _frontLook;
+      final turned =
+          front != null &&
+          place == CardPlace.inPlace &&
+          sharp > _sharpest * .7 &&
+          !sameLook(front, look(image, frame));
+      _gone = turned || place != CardPlace.inPlace ? _gone + 1 : 0;
+      if (_gone >= 3) {
+        setState(() {
+          _startOver(mustLeave: false);
+          _place = place;
+          _last = card;
+        });
+      }
       return;
     }
+    _seen = look(image, frame);
     final glares = glare(image, frame) > .04;
     final still =
         place == CardPlace.inPlace &&
@@ -208,6 +228,7 @@ class _CardPageState extends State<CardPage> {
         side.ignore();
         setState(() {
           _front = side;
+          _frontLook = _seen;
           _startOver(mustLeave: true);
         });
       } else {

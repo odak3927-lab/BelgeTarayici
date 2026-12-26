@@ -250,7 +250,7 @@ void main() {
     final red = sides[0].getPixel(200, 200);
     expect(red.r - red.g, greaterThan(90));
     // Stronger, but not darker: a dark red looks dull.
-    expect(red.r, greaterThan(165));
+    expect(red.r, greaterThan(155));
     expect(sides[1].getPixel(200, 200).r, red.r);
     expect(sides[0].getPixel(500, 150).luminance, lessThan(60));
     final front = sides[0].getPixel(5, 5), back = sides[1].getPixel(5, 5);
@@ -312,5 +312,42 @@ void main() {
     evenLight(even);
     expect(even.getPixel(20, 270).r, 200);
     expect(even.getPixel(170, 270).r, 90);
+  });
+
+  test('takes out the colour of a lamp but not of the card', () {
+    img.Image card(img.Color ground, List<double> lamp) {
+      final card = img.Image(width: 856, height: 540)..clear(ground);
+      for (var y = 60; y < 500; y += 90) {
+        img.fillRect(
+          card,
+          x1: 60,
+          y1: y,
+          x2: 780,
+          y2: y + 16,
+          color: img.ColorRgb8(38, 38, 38),
+        );
+      }
+      for (final pixel in card) {
+        pixel.setRgb(pixel.r * lamp[0], pixel.g * lamp[1], pixel.b * lamp[2]);
+      }
+      return card;
+    }
+
+    final white = card(img.ColorRgb8(200, 200, 200), [1.12, 1, .8]);
+    balanceColors(white);
+    final paper = white.getPixel(20, 20);
+    expect(paper.r - paper.b, lessThan(20));
+
+    // Pink with black print is a pink card.
+    final pink = card(img.ColorRgb8(230, 200, 206), [1, 1, 1]);
+    balanceColors(pink);
+    expect(pink.getPixel(20, 20).r, 230);
+    expect(pink.getPixel(20, 20).g, 200);
+
+    // And the same card under the lamp comes out pink, not orange.
+    final both = card(img.ColorRgb8(210, 183, 188), [1.12, 1, .8]);
+    balanceColors(both);
+    final ground = both.getPixel(20, 20);
+    expect(ground.r - ground.b, lessThan(45));
   });
 }

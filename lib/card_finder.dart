@@ -206,6 +206,43 @@ double glare(GreyImage image, math.Rectangle<double> frame) {
   return count == 0 ? 0 : bright / count;
 }
 
+/// What lies in [frame], in 16 by 10 squares; only for [sameLook].
+Float64List look(GreyImage image, math.Rectangle<double> frame) {
+  const cols = 16, rows = 10;
+  final sums = Float64List(cols * rows);
+  // Without the outer part, where the table shows.
+  final left = frame.left + frame.width * .1;
+  final top = frame.top + frame.height * .1;
+  final width = frame.width * .8, height = frame.height * .8;
+  for (var y = 0; y < rows * 6; y++) {
+    final row = (top + (y + .5) / (rows * 6) * height).floor();
+    for (var x = 0; x < cols * 6; x++) {
+      final column = (left + (x + .5) / (cols * 6) * width).floor();
+      sums[y ~/ 6 * cols + x ~/ 6] +=
+          image.bytes[row.clamp(0, image.height - 1) * image.width +
+              column.clamp(0, image.width - 1)] /
+          36;
+    }
+  }
+  return sums;
+}
+
+/// Whether two looks can be the same side of a card, whatever the light.
+bool sameLook(Float64List a, Float64List b) {
+  double mean(Float64List values) =>
+      values.reduce((x, y) => x + y) / values.length;
+  final meanA = mean(a), meanB = mean(b);
+  var both = 0.0, spreadA = 0.0, spreadB = 0.0;
+  for (var i = 0; i < a.length; i++) {
+    both += (a[i] - meanA) * (b[i] - meanB);
+    spreadA += math.pow(a[i] - meanA, 2);
+    spreadB += math.pow(b[i] - meanB, 2);
+  }
+  // Too plain to tell.
+  if (math.min(spreadA, spreadB) < a.length * 9) return true;
+  return both > .55 * math.sqrt(spreadA * spreadB);
+}
+
 /// How sharp the picture is inside [frame]; only for comparing pictures of the
 /// same scene.
 double sharpness(GreyImage image, math.Rectangle<double> frame) {

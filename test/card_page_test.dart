@@ -212,4 +212,24 @@ void main() {
     expect(find.textContaining('Işık karta vuruyor'), findsOneWidget);
     expect(camera.photos, 0);
   });
+
+  testWidgets('takes the back of a card that is turned quickly', (
+    tester,
+  ) async {
+    GreyImage side(int from, int to) {
+      final bytes = Uint8List.fromList(card.bytes);
+      for (var y = 220; y < 420; y++) {
+        bytes.fillRange(y * 480 + from, y * 480 + to, 90);
+      }
+      return GreyImage(bytes, 480, 640);
+    }
+
+    await open(tester);
+    await show(tester, side(80, 180));
+    await show(tester, side(80, 180));
+    expect(camera.photos, 1);
+    await show(tester, side(300, 400));
+    expect(camera.photos, 2);
+    expect(shots?.paths, hasLength(2));
+  });
 }

@@ -124,6 +124,7 @@ Future<img.Image> _readSide(String path) async {
   final scan = img.decodeJpg(await File(path).readAsBytes())!;
   final side = straightenCard(scan) ?? scan;
   evenLight(side);
+  balanceColors(side);
   return side;
 }
 

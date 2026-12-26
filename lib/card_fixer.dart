@@ -254,6 +254,84 @@ void evenLight(img.Image card) {
   }
 }
 
+/// Takes the colour of the lamp out of a card photo, in place.
+///
+/// The ground of a card may be coloured itself, but its darkest print is black.
+/// So only a tint that both the ground and the print have comes from the lamp.
+void balanceColors(img.Image card) {
+  final samples = <(double, double, double, double)>[];
+  for (var y = 0; y < 270; y++) {
+    for (var x = 0; x < 428; x++) {
+      final pixel = card.getPixel(
+        ((x + .5) * card.width / 428).floor(),
+        ((y + .5) * card.height / 270).floor(),
+      );
+      samples.add((
+        pixel.luminance.toDouble(),
+        pixel.r.toDouble(),
+        pixel.g.toDouble(),
+        pixel.b.toDouble(),
+      ));
+    }
+  }
+  samples.sort((a, b) => a.$1.compareTo(b.$1));
+
+  // How much stronger each colour is than the average of the three.
+  List<double>? tint(Iterable<(double, double, double, double)> part) {
+    var r = 0.0, g = 0.0, b = 0.0;
+    var count = 0;
+    for (final (_, red, green, blue) in part) {
+      r += red;
+      g += green;
+      b += blue;
+      count++;
+    }
+    if (count < 60) return null;
+    final mean = (r + g + b) / 3;
+    return mean < 1 ? null : [r / mean, g / mean, b / mean];
+  }
+
+  final ground = samples[samples.length * 3 ~/ 4].$1;
+  final darkest = samples[samples.length ~/ 200].$1;
+  if (darkest > ground * .45) return;
+  final light = tint(
+    samples.where((s) => s.$1 > ground * .85 && s.$1 < ground * 1.1),
+  );
+  final dark = tint(
+    samples.takeWhile((s) => s.$1 <= darkest + ground * .06)
+    // Close to black, and not a dark blue or red.
+    .where((s) {
+      final high = math.max(s.$2, math.max(s.$3, s.$4));
+      final low = math.min(s.$2, math.min(s.$3, s.$4));
+      return high - low < math.max(14, high * .45);
+    }),
+  );
+  if (light == null || dark == null) return;
+
+  final gains = [
+    for (var c = 0; c < 3; c++)
+      () {
+        final a = light[c] - 1, b = dark[c] - 1;
+        if (a * b <= 0) return 1.0;
+        final both = a.abs() < b.abs() ? a : b;
+        return 1 / (1 + both.clamp(-.25, .25));
+      }(),
+  ];
+  // The brightness stays the same.
+  final change = .299 * gains[0] + .587 * gains[1] + .114 * gains[2];
+  final curves = [
+    for (final gain in gains)
+      [for (var i = 0; i < 256; i++) (i * gain / change).round().clamp(0, 255)],
+  ];
+  for (final pixel in card) {
+    pixel.setRgb(
+      curves[0][pixel.r.toInt()],
+      curves[1][pixel.g.toInt()],
+      curves[2][pixel.b.toInt()],
+    );
+  }
+}
+
 double _dot(List<double> a, List<double> b) {
   var sum = 0.0;
   for (var i = 0; i < a.length; i++) {
@@ -336,33 +414,22 @@ void livenColors(List<img.Image> sides) {
     light - aim / mostGain,
   ].reduce(math.min).clamp(0.0, 60.0);
   final gain = (aim / math.max(1, light - dark)).clamp(1.0, mostGain);
-  final curve = Float64List(256);
+  final curve = Uint8List(256);
   for (var i = 0; i < 256; i++) {
     final t = ((i - dark) * gain / 255).clamp(0.0, 1.0);
     // A gentle S: darker shadows, lighter ground.
-    curve[i] = 255 * (t + .25 * t * (1 - t) * (2 * t - 1));
+    curve[i] = (255 * (t + .25 * t * (1 - t) * (2 * t - 1))).round();
   }
 
   for (final side in sides) {
     for (final pixel in side) {
-      // Every colour on its own, which takes the grey veil off. Changing only
-      // the brightness would turn a pale red into a dark and dull one.
-      final r = curve[pixel.r.toInt()];
-      final g = curve[pixel.g.toInt()];
-      final b = curve[pixel.b.toInt()];
-      final grey = .299 * r + .587 * g + .114 * b;
-      final high = math.max(r, math.max(g, b)) - grey;
-      final low = grey - math.min(r, math.min(g, b));
-      var strength = 1.3;
-      // Never past the ends, which would change the hue.
-      if (high * strength > 255 - grey) {
-        strength = math.max(1, (255 - grey) / high);
-      }
-      if (low * strength > grey) strength = math.max(1, grey / low);
+      // Every colour on its own, which takes the grey veil off and makes the
+      // colours stronger as well. Changing only the brightness would turn a
+      // pale red into a dark and dull one.
       pixel.setRgb(
-        (grey + (r - grey) * strength).round().clamp(0, 255),
-        (grey + (g - grey) * strength).round().clamp(0, 255),
-        (grey + (b - grey) * strength).round().clamp(0, 255),
+        curve[pixel.r.toInt()],
+        curve[pixel.g.toInt()],
+        curve[pixel.b.toInt()],
       );
     }
   }
