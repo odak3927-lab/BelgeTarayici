@@ -34,7 +34,9 @@ Future<ScanResult?> _scan(ScanKind kind) async {
     options: DocumentScannerOptions(
       documentFormats: {if (!card) DocumentFormat.pdf, DocumentFormat.jpeg},
       pageLimit: card ? 1 : 100,
-      mode: ScannerMode.full,
+      // Without the automatic image enhancement, which can turn one side of a
+      // card almost white and leave the other one colourful.
+      mode: card ? ScannerMode.base : ScannerMode.full,
       isGalleryImport: true,
     ),
   );

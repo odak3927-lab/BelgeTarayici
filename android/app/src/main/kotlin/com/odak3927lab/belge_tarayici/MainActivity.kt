@@ -19,9 +19,10 @@ class MainActivity : FlutterActivity() {
                 }
                 val image = call.argument<String>("image")!!
                 val boxes = call.argument<List<List<Int>>>("boxes")!!
+                val tight = call.argument<Boolean>("tight")!!
                 worker.execute {
                     try {
-                        val lines = reader.read(image, boxes)
+                        val lines = reader.read(image, boxes, tight)
                         runOnUiThread { result.success(lines) }
                     } catch (error: Throwable) {
                         runOnUiThread { result.error("ocr", error.toString(), null) }

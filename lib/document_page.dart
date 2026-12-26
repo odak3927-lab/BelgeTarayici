@@ -113,7 +113,8 @@ class _DocumentPageState extends State<DocumentPage> {
             File(pages[index]),
             semanticLabel: 'Sayfa ${index + 1}',
             // Sharp enough to zoom without loading the full camera picture.
-            cacheWidth: 2000,
+            // A card is only a part of its page and needs more.
+            cacheWidth: pages.length == 1 ? 4000 : 2000,
             errorBuilder: (_, _, _) => const SizedBox(
               height: 160,
               child: Center(child: Text('Bu sayfa gösterilemiyor.')),

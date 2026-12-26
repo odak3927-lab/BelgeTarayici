@@ -7,87 +7,247 @@ typedef ReadWord = ({String text, double confidence});
 
 /// Corrects the words of [line] with a second reading of the same line.
 ///
-/// A word is only replaced by a similar one, so that a failed second reading,
-/// for example of handwriting or a logo, does no harm. Punctuation, numbers and
-/// web addresses stay as they were first read. A word that [known] has is not
-/// given up for one that it does not have.
+/// The second reading knows Turkish and is usually the better one, but it can
+/// fail on handwriting or a logo and it loses letters at the edges. So its words
+/// are used only where they resemble the first reading, and a word that [known]
+/// has is not given up for one that it does not have. Numbers and web addresses
+/// stay as they were first read.
 String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
-  final first = line.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+  final first = line
+      .replaceAll('ș', 'ş')
+      .replaceAll('Ș', 'Ş')
+      .split(RegExp(r'\s+'))
+      .where((w) => w.isNotEmpty)
+      .toList();
   if (first.isEmpty) return line;
   if (second.isEmpty) return _emptyParentheses(_correct(first, known));
 
-  // Match the words in order, at the lowest total difference.
+  // Match the words in order, at the lowest total difference. Either reading
+  // may have broken a word in pieces.
   const alone = .6;
+  const sizes = [(1, 1), (2, 1), (3, 1), (1, 2), (2, 2)];
   final cost = List.generate(
     first.length + 1,
     (i) => List.generate(second.length + 1, (j) => (i + j) * alone),
   );
-  double pair(int i, int j) =>
-      _difference(_Word(first[i]).core, _Word(second[j].text).core);
-  double split(int i, int j) =>
-      _isSplit(first[i], first[i + 1], second[j], known)
-      ? _difference(
-          _Word(first[i]).core + _Word(first[i + 1]).core,
-          _Word(second[j].text).core,
-        )
-      : double.infinity;
-  for (var i = 1; i <= first.length; i++) {
-    for (var j = 1; j <= second.length; j++) {
-      cost[i][j] = [
-        cost[i - 1][j - 1] + pair(i - 1, j - 1),
-        cost[i - 1][j] + alone,
-        cost[i][j - 1] + alone,
-        if (i > 1) cost[i - 2][j - 1] + split(i - 2, j - 1),
-      ].reduce(math.min);
-    }
-  }
-  final words = [...first];
-  var i = first.length, j = second.length;
-  while (i > 0 && j > 0) {
-    if (i > 1 && cost[i][j] == cost[i - 2][j - 1] + split(i - 2, j - 1)) {
-      words[i - 2] =
-          _Word(first[i - 2]).before +
-          _Word(second[j - 1].text).core +
-          _Word(first[i - 1]).after;
-      words.removeAt(i - 1);
-      i -= 2;
-      j--;
-    } else if (cost[i][j] == cost[i - 1][j - 1] + pair(i - 1, j - 1)) {
-      if (!_isJoined(first, i - 1, second[j - 1].text)) {
-        words[i - 1] = _better(first[i - 1], second[j - 1], known);
+  final step = List.generate(
+    first.length + 1,
+    (_) =>
+        List<(int, int, List<String>?)>.filled(second.length + 1, (0, 0, null)),
+  );
+  for (var i = 0; i <= first.length; i++) {
+    for (var j = 0; j <= second.length; j++) {
+      if (i + j == 0) continue;
+      var best = double.infinity;
+      void consider(double value, int a, int b, List<String>? words) {
+        if (value >= best) return;
+        best = value;
+        step[i][j] = (a, b, words);
       }
-      i--;
-      j--;
-    } else if (cost[i][j] == cost[i - 1][j] + alone) {
-      i--;
-    } else {
-      j--;
+
+      if (i > 0) consider(cost[i - 1][j] + alone, 1, 0, null);
+      if (j > 0) consider(cost[i][j - 1] + alone, 0, 1, null);
+      for (final (a, b) in sizes) {
+        if (a > i || b > j) continue;
+        final mine = first.sublist(i - a, i), other = second.sublist(j - b, j);
+        final words = a + b == 2 ? null : _regroup(mine, other, known);
+        if (a + b > 2 && words == null) continue;
+        consider(
+          cost[i - a][j - b] +
+              _difference(
+                _plain(mine.map((w) => _Word(w).core).join()),
+                _plain(other.map((w) => _Word(w.text).core).join()),
+              ) +
+              (a + b - 2) * .05,
+          a,
+          b,
+          words,
+        );
+      }
+      cost[i][j] = best;
     }
   }
-  return _emptyParentheses(_correct(words, known));
+
+  final out = <String>[];
+  var i = first.length, j = second.length;
+  while (i > 0 || j > 0) {
+    final (a, b, words) = step[i][j];
+    if (words != null) {
+      out.insertAll(0, words);
+    } else if (a == 1 && b == 1) {
+      out.insert(
+        0,
+        _isJoined(first, i - 1, second[j - 1].text)
+            ? first[i - 1]
+            : _better(first[i - 1], second[j - 1], out.firstOrNull, known),
+      );
+    } else if (a == 1) {
+      out.insert(0, first[i - 1]);
+    }
+    i -= a;
+    j -= b;
+  }
+  return _emptyParentheses(_correct(out, known));
 }
 
-/// Whether the first reading broke one word, [second], into [start] and [end].
-///
-/// Two real words that the second reading ran together, such as "var mı", are
-/// told apart by the list: at least one part of a broken word is not a word.
-bool _isSplit(String start, String end, ReadWord second, TurkishWords known) {
-  final a = _Word(start), b = _Word(end), whole = _Word(second.text).core;
-  return second.confidence >= 80 &&
-      a.after.isEmpty &&
-      b.before.isEmpty &&
-      _letters.hasMatch(a.core) &&
-      _letters.hasMatch(b.core) &&
-      !_particles.contains(TurkishWords.lowercase(b.core)) &&
-      !(known.contains(a.core) && known.contains(b.core)) &&
-      known.contains(whole) &&
-      // Letters can be lost at the break too, as in "tekrarluy nz".
-      _difference(a.core + b.core, whole) <=
-          (second.confidence >= 85 && !known.contains(a.core) ? .3 : .15);
+/// Whether the second reading ran the word at [i] together with its neighbour.
+bool _isJoined(List<String> first, int i, String second) {
+  String core(String word) => _plain(_Word(word).core);
+  final mine = core(first[i]), other = core(second);
+  final difference = _difference(mine, other);
+  return (i > 0 &&
+          _difference(core(first[i - 1]) + mine, other) < difference) ||
+      (i + 1 < first.length &&
+          _difference(mine + core(first[i + 1]), other) < difference);
+}
+
+/// Whether [text] has a word that is probably misread.
+bool hasUnknownWord(String text, TurkishWords known) => text.split(' ').any((
+  part,
+) {
+  final core = _Word(part).core;
+  return core.length >= 4 && _letters.hasMatch(core) && !known.contains(core);
+});
+
+/// The words to use where the readings divide the text differently, or null
+/// when they do not belong together.
+List<String>? _regroup(
+  List<String> first,
+  List<ReadWord> second,
+  TurkishWords known,
+) {
+  final mine = [for (final word in first) _Word(word)];
+  final other = [for (final word in second) _Word(word.text)];
+  final confidence = second.map((word) => word.confidence).reduce(math.min);
+  final whole = other.map((word) => word.core).join();
+  final before = mine.first.before, after = mine.last.after;
+  if (mine.skip(1).any((word) => word.before.isNotEmpty) ||
+      mine.take(mine.length - 1).any((word) => word.after.isNotEmpty) ||
+      !mine.every((word) => _letters.hasMatch(word.core)) ||
+      // An empty pair of parentheses that was read as a letter.
+      mine.first.core == 'O') {
+    return null;
+  }
+  final joined = mine.map((word) => word.core).join();
+  final difference = _difference(_plain(joined), _plain(whole));
+
+  if (second.length == 1 && _innerQuote.hasMatch(whole)) {
+    final plain = _plain(whole.replaceAll(_quote, ''));
+    return confidence >= 60 && plain == _plain(joined)
+        ? ['$before${whole.replaceAll(_quote, '"')}$after']
+        : null;
+  }
+  if (!other.every((word) => _letters.hasMatch(word.core))) return null;
+
+  if (known.contains(whole)) {
+    // "var mı" is two words, although the list also has "varmı".
+    final last = TurkishWords.lowercase(mine.last.core);
+    if (mine.length > 1 && _particles.contains(last)) return null;
+    final near = confidence >= 85 || !known.contains(mine.first.core)
+        ? .35
+        : .15;
+    return confidence >= 50 && difference <= near
+        ? ['$before$whole$after']
+        : null;
+  }
+  // The first reading ran words together, or cut them in the wrong place.
+  if (second.length == 2 &&
+      confidence >= 60 &&
+      difference <= .3 &&
+      other.every((word) => known.contains(word.core)) &&
+      !mine.every((word) => known.contains(word.core))) {
+    return ['$before${other[0].core}', '${other[1].core}$after'];
+  }
+  return null;
 }
 
 /// Short words that are always written apart.
 const _particles = {'mı', 'mi', 'mu', 'mü', 'de', 'da', 'ki', 've'};
+
+/// The better reading of one word; [next] is the word after it.
+String _better(
+  String first,
+  ReadWord second,
+  String? next,
+  TurkishWords known,
+) {
+  final word = _Word(first), other = _Word(second.text);
+  final core = _betterCore(word.core, other.core, second.confidence, known);
+  final same = _difference(_plain(core), _plain(other.core)) <= .35;
+  if (!same || !_hasLetter.hasMatch(core)) return first;
+  final opens =
+      second.confidence >= 90 &&
+      word.before.isEmpty &&
+      _quote.hasMatch(other.before);
+  final after = _betterEnd(word.after, other.after, next);
+  return '${opens ? '"' : word.before}$core$after';
+}
+
+String _betterCore(
+  String first,
+  String second,
+  double confidence,
+  TurkishWords known,
+) {
+  // A closing quotation mark before a suffix, as in "Test"e.
+  if (confidence >= 60 &&
+      _innerQuote.hasMatch(second) &&
+      second.replaceAll(_quote, '') == first.replaceAll(_anyQuote, '')) {
+    return second.replaceAll(_quote, '"');
+  }
+  // The other way round: only the first reading saw the mark.
+  if (_innerMark.hasMatch(first) && first.replaceAll(_anyQuote, '') == second) {
+    return first.replaceAll('"\'', '"');
+  }
+  if (!_letters.hasMatch(second) || !_hasLetter.hasMatch(first)) return first;
+  if (RegExp(r'\d').hasMatch(first) || first.contains('.')) return first;
+  if (TurkishWords.lowercase(first) == TurkishWords.lowercase(second)) {
+    return _strangeCase.hasMatch(first) ? second : first;
+  }
+
+  final difference = _difference(_plain(first), _plain(second));
+  final wasWord = known.contains(first), isWord = known.contains(second);
+  if (isWord && !wasWord) {
+    return difference <= (confidence >= 80 ? .5 : .35) ? second : first;
+  }
+  if (wasWord && !isWord) return first;
+  if (wasWord) {
+    // Small print turns "rn" into "m", hardly ever the other way round.
+    if (first.replaceAll('rn', 'm') == second) return first;
+    if (second.replaceAll('rn', 'm') == first) return second;
+    // The first reading often drops the marks of ş, ğ or ı.
+    final addsMarks = difference == 0 && _marks(second) > _marks(first);
+    return difference <= .5 && confidence >= (addsMarks ? 70 : 90)
+        ? second
+        : first;
+  }
+  // Letters at the edge of a line are easily cut off.
+  if (first.contains(second)) return first;
+  return difference <= .35 && confidence >= 80 ? second : first;
+}
+
+/// The punctuation after a word. The tail of a comma fades easily, so the
+/// readings may disagree; then the next word decides.
+String _betterEnd(String first, String second, String? next) {
+  if (first == second || !_stop.hasMatch(first) || !_stop.hasMatch(second)) {
+    return first;
+  }
+  final goesOn = next != null && _goesOn.hasMatch(next);
+  final both = {first, second};
+  if (both.contains(',') && both.contains('.')) {
+    return goesOn ? ',' : (next == null ? first : '.');
+  }
+  if (both.contains(';') && both.contains(':')) return goesOn ? ';' : first;
+  if (both.contains('.') && !goesOn) return '.';
+  return first;
+}
+
+final _stop = RegExp(r'^[.,;:]$');
+final _goesOn = RegExp(r'^[\p{Ll}\d]', unicode: true);
+final _hasLetter = RegExp(r'\p{L}', unicode: true);
+final _strangeCase = RegExp(r'\p{Ll}\p{Lu}', unicode: true);
+final _innerMark = RegExp('\\p{L}["“”„\'’]+\\p{L}', unicode: true);
+final _anyQuote = RegExp('["“”„\'’]');
 
 /// Corrections that need no second reading.
 String _correct(List<String> words, TurkishWords known) {
@@ -108,11 +268,15 @@ String _restoreA(String text, TurkishWords known) {
   if (core.length < 7 || !_lowercase.hasMatch(core) || known.contains(core)) {
     return text;
   }
+  // "altındaki" can be read as "alundaki", and "alandaki" is a word as well, so
+  // that one stays as it is.
   final fits = [
     for (final match in _misplacedU.allMatches(core))
-      if ('${core.substring(0, match.end - 1)}a${core.substring(match.end)}'
-          case final fixed when known.contains(fixed))
-        fixed,
+      for (final letters in ['a', 'ı', 'tı', 'lı'])
+        if ('${core.substring(0, match.end - 1)}$letters'
+                '${core.substring(match.end)}'
+            case final fixed when known.contains(fixed))
+          fixed,
   ];
   return fits.length == 1 ? '${word.before}${fits.single}${word.after}' : text;
 }
@@ -126,9 +290,8 @@ String _comma(String text, String next, TurkishWords known) {
   final ends =
       word.after == '.' &&
       word.core.length >= 4 &&
-      _lowercase.hasMatch(word.core) &&
       known.contains(word.core) &&
-      !_abbreviations.contains(word.core);
+      !_abbreviations.contains(TurkishWords.lowercase(word.core));
   final goesOn =
       following.before.isEmpty &&
       _lowercase.hasMatch(following.core) &&
@@ -174,7 +337,7 @@ String repairQuestions(String text) {
 
 final _cleanQuestion = RegExp(r'^\d{1,3}[.)] \( \) ');
 final _brokenQuestion = RegExp(
-  r'^(\d{1,3})(?!\d)([.)]?) ?(?:\( ?0? ?\)|\( ?0? ?(?!.*\))|0 ?\)?) ?(?=\p{Lu}\p{L})',
+  r'^(\d{1,3})(?!\d)([.)]?) ?(?:\( ?[0O]? ?\)|\( ?[0O]? ?(?!.*\))|[0O] ?\)?) ?(?=\p{Lu}\p{L})',
   unicode: true,
 );
 
@@ -198,45 +361,13 @@ final _question = RegExp(
   unicode: true,
 );
 
-/// Whether the second reading ran the word at [i] together with its neighbour.
-bool _isJoined(List<String> first, int i, String second) {
-  final core = _Word(first[i]).core, other = _Word(second).core;
-  final difference = _difference(core, other);
-  return (i > 0 &&
-          _difference(_Word(first[i - 1]).core + core, other) < difference) ||
-      (i + 1 < first.length &&
-          _difference(core + _Word(first[i + 1]).core, other) < difference);
-}
-
-String _better(String first, ReadWord second, TurkishWords known) {
-  final word = _Word(first);
-  final other = _Word(second.text).core;
-  // A closing quotation mark before a suffix, as in "Test"e.
-  if (second.confidence >= 60 &&
-      _innerQuote.hasMatch(other) &&
-      other.replaceAll(_quote, '') == word.core) {
-    return '${word.before}${other.replaceAll(_quote, '"')}${word.after}';
-  }
-  if (!_letters.hasMatch(word.core) || !_letters.hasMatch(other)) return first;
-  final difference = _difference(word.core, other);
-  final wasWord = known.contains(word.core), isWord = known.contains(other);
-  if (wasWord && !isWord) return first;
-  // Letters at the edge of a line are easily cut off.
-  if (!isWord && word.core.contains(other)) return first;
-  // The first reading often drops the marks of ş, ğ or ı.
-  final addsMarks =
-      _marks(other) > _marks(word.core) && _plain(other) == _plain(word.core);
-  if (wasWord && second.confidence < (addsMarks ? 70 : 90)) return first;
-  final accept =
-      (second.confidence >= 40 && difference <= .35) ||
-      (second.confidence >= 80 && difference <= .5);
-  return accept ? '${word.before}$other${word.after}' : first;
-}
-
 final _quote = RegExp('["“”„]');
 final _innerQuote = RegExp('^\\p{L}+["“”„]\\p{L}+\$', unicode: true);
 
 const _marked = {'ç': 'c', 'ğ': 'g', 'ı': 'i', 'ö': 'o', 'ş': 's', 'ü': 'u'};
+
+/// Marks that Turkish does not have, but the first reading sometimes sees.
+const _foreign = {'í': 'i', 'ì': 'i', 'ú': 'u', 'ũ': 'u', 'ã': 'a', 'ñ': 'n'};
 
 int _marks(String word) =>
     TurkishWords.lowercase(word).split('').where(_marked.containsKey).length;
@@ -244,7 +375,7 @@ int _marks(String word) =>
 String _plain(String word) =>
     TurkishWords.lowercase(word)
         .split('')
-        .map((letter) => _marked[letter] ?? letter)
+        .map((letter) => _marked[letter] ?? _foreign[letter] ?? letter)
         .join();
 
 final _letters = RegExp(r"^[\p{L}'’]+$", unicode: true);

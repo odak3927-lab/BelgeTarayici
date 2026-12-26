@@ -7,6 +7,7 @@ import 'package:image/image.dart' as img;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'card_fixer.dart';
 import 'page_fixer.dart';
 
 /// The corrected pages and a PDF made from them.
@@ -48,42 +49,63 @@ Future<Uint8List> _pdfOf(List<Uint8List> pages) {
   return pdf.save();
 }
 
-/// Puts the sides of a card under each other on one A4 page, at the size they
+/// Puts the sides of a card close together on one A4 page, at the size they
 /// have in reality, so that a print looks like a photocopy. The colours stay
 /// as they were scanned.
 Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
-  const width = 210.0, height = 297.0, dotsPerMm = 300 / 25.4;
-  final sides = [for (final path in paths) await File(path).readAsBytes()];
-  final images = [for (final side in sides) img.decodeJpg(side)!];
+  // Dense enough to read the small print of a card on the screen.
+  const width = 210.0, height = 297.0, dotsPerMm = 450 / 25.4;
+  const gap = 10.0;
+  final images = <img.Image>[];
+  for (final path in paths) {
+    final scan = await File(path).readAsBytes();
+    final image = img.decodeJpg(scan)!;
+    final straight = straightenCard(image);
+    images.add(straight ?? image);
+  }
+  matchBrightness(images);
+  final sides = [for (final side in images) img.encodeJpg(side, quality: 95)];
   final sizes = [
     for (final image in images) cardSize(image.width, image.height),
   ];
-  // Every side is centred in its own equal part of the page.
-  final part = height / sides.length;
-  ({double left, double top}) place(int i) => (
-    left: (width - sizes[i].width) / 2,
-    top: sides.length == 1
-        ? (height - sizes[i].height) / 4
-        : part * i + (part - sizes[i].height) / 2,
-  );
+  final together =
+      sizes.fold(0.0, (sum, size) => sum + size.height) +
+      gap * (sizes.length - 1);
+  // A little above the middle, where a photocopy usually has them.
+  var top = (height - together) * .4;
+  final places = <({double left, double top})>[];
+  for (final size in sizes) {
+    places.add((left: (width - size.width) / 2, top: top));
+    top += size.height + gap;
+  }
   int dots(double mm) => (mm * dotsPerMm).round();
 
   final page = img.Image(width: dots(width), height: dots(height))
     ..clear(img.ColorRgb8(255, 255, 255));
   for (final (i, image) in images.indexed) {
+    final target = dots(sizes[i].width);
+    final card = img.copyResize(
+      image,
+      width: target,
+      height: dots(sizes[i].height),
+      interpolation: image.width > target
+          ? img.Interpolation.average
+          : img.Interpolation.cubic,
+    );
+    if (looksLikeCard(image.width, image.height)) {
+      _whitenCorners(card, dots(_cornerRadius));
+    }
     img.compositeImage(
       page,
-      img.copyResize(
-        image,
-        width: dots(sizes[i].width),
-        height: dots(sizes[i].height),
-        interpolation: img.Interpolation.average,
-      ),
-      dstX: dots(place(i).left),
-      dstY: dots(place(i).top),
+      card,
+      dstX: dots(places[i].left),
+      dstY: dots(places[i].top),
     );
   }
 
+  double radius(int i) => looksLikeCard(images[i].width, images[i].height)
+      ? _cornerRadius * PdfPageFormat.mm
+      : 0;
   final pdf = pw.Document()
     ..addPage(
       pw.Page(
@@ -93,13 +115,17 @@ Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
           children: [
             for (final (i, side) in sides.indexed)
               pw.Positioned(
-                left: place(i).left * PdfPageFormat.mm,
-                top: place(i).top * PdfPageFormat.mm,
-                child: pw.Image(
-                  pw.MemoryImage(side),
-                  width: sizes[i].width * PdfPageFormat.mm,
-                  height: sizes[i].height * PdfPageFormat.mm,
-                  fit: pw.BoxFit.fill,
+                left: places[i].left * PdfPageFormat.mm,
+                top: places[i].top * PdfPageFormat.mm,
+                child: pw.ClipRRect(
+                  horizontalRadius: radius(i),
+                  verticalRadius: radius(i),
+                  child: pw.Image(
+                    pw.MemoryImage(side),
+                    width: sizes[i].width * PdfPageFormat.mm,
+                    height: sizes[i].height * PdfPageFormat.mm,
+                    fit: pw.BoxFit.fill,
+                  ),
                 ),
               ),
           ],
@@ -108,6 +134,23 @@ Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
     );
   return (pages: [img.encodeJpg(page, quality: 92)], pdf: await pdf.save());
 });
+
+/// Cards have round corners of 3.18 mm, and the table shows behind them.
+const _cornerRadius = 3.18;
+
+void _whitenCorners(img.Image card, int radius) {
+  for (var y = 0; y < radius; y++) {
+    for (var x = 0; x < radius; x++) {
+      final dx = radius - x, dy = radius - y;
+      if (dx * dx + dy * dy <= radius * radius) continue;
+      for (final cx in [x, card.width - 1 - x]) {
+        for (final cy in [y, card.height - 1 - y]) {
+          card.setPixelRgb(cx, cy, 255, 255, 255);
+        }
+      }
+    }
+  }
+}
 
 /// The real size in millimetres of a card scanned at these proportions.
 ///

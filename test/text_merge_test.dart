@@ -14,7 +14,8 @@ List<ReadWord> read(String words) => [
 final known = TurkishWords.of(
   'şekilde sekilde ifade edilmesini farkındalık çalışılır tanımlarız her ailenin var '
           'varmı mı istek an tamamlayamayan tekrarlayınız yazınız yazımız demek '
-          'dernek derneklere kurma yaşla yaşta anahtarıyla çocuk kendi '
+          'dernek derneklere kurma yaşla yaşta anahtarıyla çocuk kendi genç bir reşit '
+          'yararına aykırı aykırılığı altındaki alandaki sahiptir aile devlet '
           'sayılma'
       .split(' '),
 );
@@ -82,6 +83,39 @@ void main() {
       merge('Cevaplarınızın tümü', read('evaplarınızın:85 tümü:96')),
       'Cevaplarınızın tümü',
     );
+  });
+
+  test('uses the better reading of real lines from a phone', () {
+    // Both readings as Android gave them for the same book page.
+    final cases = {
+      (
+        'genç bir y aşta reșit say ima hariç. 18',
+        'genç:96 bir:96 yaşta:93 reşit:96 sayılma:96 hariç.:85 18:96',
+      ): 'genç bir yaşta reşit sayılma hariç. 18',
+      ('yararına aykınılığı', 'yararına:95 aykırı:94 lığı:82'):
+          'yararına aykırılığı',
+      ('Birleşmiş Sözleşmesi dir.', 'Birleşmiş:97 Sözleşmesi”dir.:68'):
+          'Birleşmiş Sözleşmesi"dir.',
+      ('tamamlay amay an', 'tamamlayamayan:75'): 'tamamlayamayan',
+      ('Devlet. aile', 'Devlet,:93 aile:95'): 'Devlet, aile',
+      ('hakkına sahiptir.', 'hakkına:96 sahiptir,:92'): 'hakkına sahiptir.',
+      ('kurma demek', 'kurma:96 dernek:96'): 'kurma dernek',
+      ('kurma dernek', 'kurma:96 demek:93'): 'kurma dernek',
+      ('Uygulamalı Test"\'e', 'Uygulamalı:96 Teste:55'): 'Uygulamalı Test"e',
+      ('anahtarıylu', 'anahtarıyla:8'): 'anahtarıyla',
+      ('O Devletler, çocuğun', '):81 Devletler,:95 çocuğun:95'):
+          'O Devletler, çocuğun',
+    };
+    for (final MapEntry(:key, :value) in cases.entries) {
+      expect(merge(key.$1, read(key.$2)), value);
+    }
+  });
+
+  test('knows which lines need another look', () {
+    expect(hasUnknownWord('altındaki her', known), isFalse);
+    expect(hasUnknownWord('alundaki her', known), isTrue);
+    expect(merge('alundaki her', const []), 'alundaki her');
+    expect(merge('alundaki her', read('altındaki:94 her:96')), 'altındaki her');
   });
 
   test('puts back a closing quotation mark', () {

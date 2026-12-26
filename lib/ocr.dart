@@ -30,10 +30,27 @@ Future<PageText> readPageOnPhone(String imagePath) async {
   final lines = [for (final block in result.blocks) ...block.lines];
   final (words: second, :problem) = await _readAgain(imagePath, lines);
   final known = await (_known ??= TurkishWords.load());
+  final texts = [
+    for (final (index, line) in lines.indexed)
+      mergeReadings(line.text, second[index], known),
+  ];
+  if (problem == null) {
+    // Another look at the lines that still have words that do not exist.
+    final unclear = [
+      for (final (index, text) in texts.indexed)
+        if (second[index].isEmpty || hasUnknownWord(text, known)) index,
+    ];
+    final (words: third, problem: _) = await _readAgain(imagePath, [
+      for (final index in unclear) lines[index],
+    ], tight: true);
+    for (final (position, index) in unclear.indexed) {
+      texts[index] = mergeReadings(texts[index], third[position], known);
+    }
+  }
   final text = layoutText([
     for (final (index, line) in lines.indexed)
       OcrLine(
-        mergeReadings(line.text, second[index], known),
+        texts[index],
         line.boundingBox.left,
         line.boundingBox.top,
         line.boundingBox.right,
@@ -45,8 +62,9 @@ Future<PageText> readPageOnPhone(String imagePath) async {
 
 Future<({List<List<ReadWord>> words, String? problem})> _readAgain(
   String imagePath,
-  List<TextLine> lines,
-) async {
+  List<TextLine> lines, {
+  bool tight = false,
+}) async {
   final nothing = [for (final _ in lines) const <ReadWord>[]];
   if (lines.isEmpty) return (words: nothing, problem: null);
   try {
@@ -54,6 +72,7 @@ Future<({List<List<ReadWord>> words, String? problem})> _readAgain(
       'readLines',
       {
         'image': imagePath,
+        'tight': tight,
         'boxes': [
           for (final line in lines)
             [

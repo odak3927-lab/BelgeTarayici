@@ -1,0 +1,335 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:image/image.dart' as img;
+
+/// Length by width of identity cards, driving licences and bank cards.
+const cardRatio = 85.6 / 53.98;
+
+/// Whether an image of this size can be one of those cards.
+bool looksLikeCard(int width, int height) {
+  final ratio = math.max(width, height) / math.min(width, height);
+  return ratio > 1.46 && ratio < 1.72;
+}
+
+/// Cuts a scanned card out along its own edges and makes them straight.
+///
+/// The scanner often leaves a slanting strip of the table around a card. The
+/// card itself is found by its straight edges and by its proportions.
+/// Returns null when there is nothing to straighten.
+img.Image? straightenCard(img.Image image) {
+  if (!looksLikeCard(image.width, image.height)) return null;
+  final scale = math.max(image.width, image.height) / 700;
+  final small = img.copyResize(
+    image,
+    width: math.max(1, (image.width / scale).round()),
+    height: math.max(1, (image.height / scale).round()),
+    interpolation: img.Interpolation.average,
+  );
+  final w = small.width, h = small.height;
+  final target = w > h ? cardRatio : 1 / cardRatio;
+  final reach = (math.min(w, h) * .13).round();
+  final sides = [
+    _edge(w, reach, (along, depth) => small.getPixel(along, depth)),
+    _edge(w, reach, (along, depth) => small.getPixel(along, h - 1 - depth)),
+    _edge(h, reach, (along, depth) => small.getPixel(depth, along)),
+    _edge(h, reach, (along, depth) => small.getPixel(w - 1 - depth, along)),
+  ];
+
+  // Take as many edges as fit the shape of a card, so that a stripe printed
+  // along one side does not count.
+  final before = math.log(image.width / image.height / target).abs();
+  List<_Edge>? best;
+  var bestCount = 0, bestError = double.infinity;
+  for (var choice = 1; choice < 16; choice++) {
+    final edges = [
+      for (var i = 0; i < 4; i++)
+        choice & (1 << i) == 0 ? _border : sides[i] ?? _border,
+    ];
+    final count = edges.where((edge) => edge != _border).length;
+    final [top, bottom, left, right] = edges;
+    final width = w - (left.from + left.to + right.from + right.to) / 2;
+    final height = h - (top.from + top.to + bottom.from + bottom.to) / 2;
+    final error = math.log(width / height / target).abs();
+    final tilted = edges.any((edge) => (edge.from - edge.to).abs() >= 3);
+    if (count == 0 || error > (tilted ? .04 : math.min(.04, before + .01))) {
+      continue;
+    }
+    if (count > bestCount || (count == bestCount && error < bestError)) {
+      best = edges;
+      bestCount = count;
+      bestError = error;
+    }
+  }
+  if (best == null) return _level(image, small);
+
+  // Slightly inside, so that no line of the table stays.
+  const inside = 1.5;
+  double grown(double depth) => depth == 0 ? 0 : depth + inside;
+  final [top, bottom, left, right] = best;
+  img.Point corner(
+    _Edge row,
+    _Edge column, {
+    required bool r,
+    required bool b,
+  }) {
+    // Where the two edges cross; both are close to the image border.
+    var x = 0.0, y = 0.0;
+    for (var i = 0; i < 3; i++) {
+      final dx = grown(column.from + (column.to - column.from) * y / h);
+      x = r ? w - dx : dx;
+      final dy = grown(row.from + (row.to - row.from) * x / w);
+      y = b ? h - dy : dy;
+    }
+    return img.Point(
+      (x * scale).clamp(0, image.width - 1),
+      (y * scale).clamp(0, image.height - 1),
+    );
+  }
+
+  final width =
+      ((w - (left.from + left.to + right.from + right.to) / 2) * scale).round();
+  return _warp(
+    image,
+    [
+      corner(top, left, r: false, b: false),
+      corner(top, right, r: true, b: false),
+      corner(bottom, left, r: false, b: true),
+      corner(bottom, right, r: true, b: true),
+    ],
+    width,
+    (width / target).round(),
+  );
+}
+
+/// Turns a card whose edges cannot be seen, by the direction of its print.
+img.Image? _level(img.Image image, img.Image small) {
+  final slope = _printSlope(small);
+  if (slope.abs() < .002) return null;
+  final w = image.width, h = image.height;
+  img.Point corner(double x, double y) => img.Point(
+    w / 2 + x * w / 2 - y * h / 2 * slope,
+    h / 2 + y * h / 2 + x * w / 2 * slope,
+  );
+  return _warp(
+    image,
+    [corner(-1, -1), corner(1, -1), corner(-1, 1), corner(1, 1)],
+    w,
+    h,
+  );
+}
+
+/// How much the lines of print fall per pixel to the right, or 0 when there is
+/// no clear direction.
+///
+/// Along the right slope, the upper and lower sides of letters and lines fall
+/// in the same rows, so the rows differ most.
+double _printSlope(img.Image small) {
+  final w = small.width, h = small.height;
+  final change = Float64List(w * h);
+  for (var y = 1; y < h - 1; y++) {
+    for (var x = 0; x < w; x++) {
+      change[y * w + x] =
+          (small.getPixel(x, y + 1).luminance -
+                  small.getPixel(x, y - 1).luminance)
+              .toDouble();
+    }
+  }
+  const steps = 40, step = .00125;
+  final scores = [
+    for (var n = -steps; n <= steps; n++)
+      () {
+        final rows = Float64List(h);
+        for (var x = 0; x < w; x++) {
+          final shift = ((x - w / 2) * n * step).round();
+          for (var y = 0; y < h; y++) {
+            final at = y + shift;
+            if (at >= 0 && at < h) rows[y] += change[at * w + x];
+          }
+        }
+        return rows.fold(0.0, (sum, row) => sum + row * row);
+      }(),
+  ];
+  var best = 0;
+  for (var i = 1; i < scores.length; i++) {
+    if (scores[i] > scores[best]) best = i;
+  }
+  final usual = ([...scores]..sort())[scores.length ~/ 2];
+  // Not at the end of the range, and clearly better than other directions.
+  if (best == 0 || best == scores.length - 1) return 0;
+  return scores[best] > usual * 1.5 ? (best - steps) * step : 0;
+}
+
+/// Brings the brightness of a card's sides closer together, because the camera
+/// chooses it anew for every picture. Only a little, so that a side that is
+/// paler in reality stays so, and no colour is washed out.
+void matchBrightness(List<img.Image> sides) {
+  if (sides.length < 2) return;
+  final light = [for (final side in sides) _lightLevel(side)];
+  final target = light.reduce((a, b) => a + b) / light.length;
+  for (final (i, side) in sides.indexed) {
+    final gain = (target / math.max(1, light[i])).clamp(.92, 1.08);
+    if ((gain - 1).abs() < .02) continue;
+    for (final pixel in side) {
+      pixel.setRgb(
+        math.min(255, pixel.r * gain),
+        math.min(255, pixel.g * gain),
+        math.min(255, pixel.b * gain),
+      );
+    }
+  }
+}
+
+/// The brightness that a tenth of the image exceeds.
+double _lightLevel(img.Image image) {
+  final counts = List.filled(256, 0);
+  var total = 0;
+  for (var y = 0; y < image.height; y += 4) {
+    for (var x = 0; x < image.width; x += 4) {
+      counts[image.getPixel(x, y).luminance.round().clamp(0, 255)]++;
+      total++;
+    }
+  }
+  var above = 0;
+  for (var level = 255; level > 0; level--) {
+    above += counts[level];
+    if (above * 10 >= total) return level.toDouble();
+  }
+  return 0;
+}
+
+/// Stretches the area between four [corners] to a full image. Cubic, because
+/// a simpler mix of pixels blurs small print.
+img.Image _warp(
+  img.Image image,
+  List<img.Point> corners,
+  int width,
+  int height,
+) {
+  final source = image
+      .convert(format: img.Format.uint8, numChannels: 3)
+      .getBytes(order: img.ChannelOrder.rgb);
+  final w = image.width, h = image.height;
+  final [tl, tr, bl, br] = [
+    for (final corner in corners)
+      (x: corner.x.toDouble(), y: corner.y.toDouble()),
+  ];
+  final out = Uint8List(width * height * 3);
+  final wx = Float64List(4), wy = Float64List(4);
+  void weights(Float64List to, double t) {
+    to[0] = ((-.5 * t + 1) * t - .5) * t;
+    to[1] = (1.5 * t - 2.5) * t * t + 1;
+    to[2] = ((-1.5 * t + 2) * t + .5) * t;
+    to[3] = (.5 * t - .5) * t * t;
+  }
+
+  var target = 0;
+  for (var y = 0; y < height; y++) {
+    final v = y / (height - 1);
+    final leftX = tl.x + (bl.x - tl.x) * v, leftY = tl.y + (bl.y - tl.y) * v;
+    final rightX = tr.x + (br.x - tr.x) * v, rightY = tr.y + (br.y - tr.y) * v;
+    for (var x = 0; x < width; x++) {
+      final u = x / (width - 1);
+      final sx = leftX + (rightX - leftX) * u;
+      final sy = leftY + (rightY - leftY) * u;
+      final x0 = sx.floor(), y0 = sy.floor();
+      weights(wx, sx - x0);
+      weights(wy, sy - y0);
+      var r = 0.0, g = 0.0, b = 0.0;
+      for (var j = 0; j < 4; j++) {
+        final row = (y0 + j - 1).clamp(0, h - 1) * w;
+        for (var i = 0; i < 4; i++) {
+          final at = (row + (x0 + i - 1).clamp(0, w - 1)) * 3;
+          final weight = wx[i] * wy[j];
+          r += source[at] * weight;
+          g += source[at + 1] * weight;
+          b += source[at + 2] * weight;
+        }
+      }
+      out[target++] = r.round().clamp(0, 255);
+      out[target++] = g.round().clamp(0, 255);
+      out[target++] = b.round().clamp(0, 255);
+    }
+  }
+  return img.Image.fromBytes(
+    width: width,
+    height: height,
+    bytes: out.buffer,
+    numChannels: 3,
+  );
+}
+
+/// A straight edge near one side of the image: its distance from that side at
+/// both ends.
+typedef _Edge = ({double from, double to});
+
+const _border = (from: 0.0, to: 0.0);
+
+/// The outermost edge along one side, or null when the card fills the image.
+_Edge? _edge(
+  int length,
+  int reach,
+  img.Pixel Function(int along, int depth) at,
+) {
+  const samples = 64;
+  double part(int s) => .06 + .88 * s / (samples - 1);
+  // How clear an edge is at every depth, from 0 to 1. The corners of a card are
+  // round, so only the middle of the side counts.
+  final clear = [
+    for (var s = 0; s < samples; s++)
+      _steps([
+        for (var d = 0; d < reach + 11; d++)
+          at((length * part(s)).round().clamp(0, length - 1), d),
+      ], reach),
+  ];
+  final steepest = length * .06;
+  final strengths = <_Edge, double>{};
+  for (var from = 0; from <= reach; from++) {
+    for (var to = 0; to <= reach; to++) {
+      if (from + to < 2 || (from - to).abs() > steepest) continue;
+      var seen = 0.0;
+      for (var s = 0; s < samples; s++) {
+        seen += clear[s][(from + (to - from) * part(s)).round()];
+      }
+      if (seen >= samples * .6) {
+        strengths[(from: from.toDouble(), to: to.toDouble())] = seen;
+      }
+    }
+  }
+  if (strengths.isEmpty) return null;
+  double depth(_Edge edge) => edge.from + edge.to;
+  final outer = strengths.keys.map(depth).reduce(math.min);
+  // Its neighbours are seen too; the clearest one is the edge itself.
+  return strengths.entries
+      .where((entry) => depth(entry.key) <= outer + 8)
+      .reduce((a, b) => b.value > a.value ? b : a)
+      .key;
+}
+
+/// An edge is a sudden change to another colour that stays. A printed line has
+/// the same colour on both sides and does not count.
+List<double> _steps(List<img.Pixel> pixels, int reach) {
+  final colors = [
+    for (final pixel in pixels)
+      [pixel.r.toDouble(), pixel.g.toDouble(), pixel.b.toDouble()],
+  ];
+  // The median, so that a thin printed line nearby has no influence.
+  double middle(int from, int to, int channel) =>
+      ([for (var d = from; d <= to; d++) colors[math.max(0, d)][channel]]
+        ..sort())[(to - from) ~/ 2];
+
+  double change(double Function(int channel) of) =>
+      [for (var c = 0; c < 3; c++) of(c).abs()].reduce(math.max);
+  return [
+    0,
+    for (var d = 1; d <= reach; d++)
+      math.min(
+        1,
+        math.min(
+          change((c) => colors[d + 1][c] - colors[d - 1][c]) / 20,
+          change((c) => middle(d + 3, d + 10, c) - middle(d - 9, d - 2, c)) /
+              24,
+        ),
+      ),
+  ];
+}
