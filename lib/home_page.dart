@@ -274,6 +274,11 @@ class _HomePageState extends State<HomePage> {
     }, one ? 'Belge silinemedi.' : 'Bazı belgeler silinemedi.');
   }
 
+  Future<void> _share(List<ScannedDocument> documents) => _guard(
+    () => widget.sharing.pdfs(documents),
+    documents.length == 1 ? 'Belge paylaşılamadı.' : 'Belgeler paylaşılamadı.',
+  );
+
   void _choose(ScannedDocument document) {
     final path = document.directory.path;
     setState(() {
@@ -287,7 +292,7 @@ class _HomePageState extends State<HomePage> {
       case _Action.text:
         _openText(document);
       case _Action.share:
-        _guard(() => widget.sharing.pdf(document), 'Belge paylaşılamadı.');
+        _share([document]);
       case _Action.rename:
         _rename(document);
       case _Action.delete:
@@ -332,6 +337,11 @@ class _HomePageState extends State<HomePage> {
           },
           tooltip: 'Tümünü seç',
           icon: const Icon(Icons.select_all),
+        ),
+        IconButton(
+          onPressed: chosen.isEmpty ? null : () => _share(chosen),
+          tooltip: 'Seçilenleri paylaş',
+          icon: const Icon(Icons.share_outlined),
         ),
         IconButton(
           onPressed: chosen.isEmpty ? null : () => _delete(chosen),

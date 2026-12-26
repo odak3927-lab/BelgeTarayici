@@ -6,12 +6,28 @@ import 'package:share_plus/share_plus.dart';
 
 import 'document_store.dart';
 
+/// The file name for the PDF of each document. Documents may have the same name,
+/// but two files may not.
+Map<String, String> pdfNames(List<ScannedDocument> documents) {
+  final names = <String, String>{};
+  final taken = <String>{};
+  for (final document in documents) {
+    var name = shareName(document.name, '.pdf');
+    for (var n = 2; !taken.add(name.toLowerCase()); n++) {
+      name = shareName('${document.name} ($n)', '.pdf');
+    }
+    names[document.pdfPath] = name;
+  }
+  return names;
+}
+
 /// Opens Android's share sheet.
 class Sharing {
   const Sharing();
 
-  Future<void> pdf(ScannedDocument document) =>
-      _files({document.pdfPath: shareName(document.name, '.pdf')});
+  /// Every document as a PDF of its own, all in one go.
+  Future<void> pdfs(List<ScannedDocument> documents) =>
+      _files(pdfNames(documents));
 
   /// Every page as a separate picture, for example a scanned photo.
   Future<void> images(ScannedDocument document) {

@@ -68,7 +68,7 @@ class _DocumentPageState extends State<DocumentPage> {
         actions: [
           IconButton(
             onPressed: () => _guard(
-              () => widget.sharing.pdf(_document),
+              () => widget.sharing.pdfs([_document]),
               'Belge paylaşılamadı.',
             ),
             tooltip: 'Paylaş',

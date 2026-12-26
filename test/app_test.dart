@@ -95,8 +95,8 @@ class FakeSharing implements Sharing {
   final shared = <String>[];
 
   @override
-  Future<void> pdf(ScannedDocument document) async =>
-      shared.add('pdf ${document.name}');
+  Future<void> pdfs(List<ScannedDocument> documents) async =>
+      shared.add('pdf ${documents.map((d) => d.name).join(', ')}');
 
   @override
   Future<void> images(ScannedDocument document) async =>
@@ -107,6 +107,26 @@ class FakeSharing implements Sharing {
 }
 
 void main() {
+  test('gives documents of the same name different files', () {
+    ScannedDocument named(String name, int id) => ScannedDocument(
+      directory: Directory('/$id'),
+      name: name,
+      createdAt: DateTime(2026),
+      pagePaths: const [],
+      hasFixed: false,
+      showsOriginal: false,
+    );
+    expect(
+      pdfNames([
+        named('Fatura', 1),
+        named('fatura', 2),
+        named('Fatura', 3),
+        named('Not', 4),
+      ]).values,
+      ['Fatura.pdf', 'fatura (2).pdf', 'Fatura (3).pdf', 'Not.pdf'],
+    );
+  });
+
   late FakeStore store;
   late FakeSharing sharing;
   final readPages = <String>[];
@@ -430,7 +450,9 @@ void main() {
     expect(store.documents, isEmpty);
   });
 
-  testWidgets('deletes several chosen documents at once', (tester) async {
+  testWidgets('shares and deletes several chosen documents at once', (
+    tester,
+  ) async {
     for (final name in ['bir', 'iki', 'üç']) {
       final added = await store.add(pdfPath: '/a.pdf', pagePaths: ['/1.jpg']);
       await store.rename(added, name);
@@ -442,6 +464,11 @@ void main() {
     await tester.tap(find.byType(Checkbox).at(0));
     await tester.tap(find.text('üç'));
     await tester.pumpAndSettle();
+    expect(find.text('2 belge seçildi'), findsOneWidget);
+    await tester.tap(find.byTooltip('Seçilenleri paylaş'));
+    await tester.pumpAndSettle();
+    expect(sharing.shared, ['pdf bir, üç']);
+    // Still chosen, for example to delete them after sending.
     expect(find.text('2 belge seçildi'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Seçilenleri sil'));

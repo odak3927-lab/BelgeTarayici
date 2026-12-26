@@ -48,6 +48,11 @@ class _CardPageState extends State<CardPage> {
   static const _still = Duration(milliseconds: 350);
   static const _stillInGlare = Duration(milliseconds: 1800);
 
+  /// After so long in the frame the picture is taken although one of the signs
+  /// for a steady card is missing, and later although all of them are.
+  static const _longInPlace = Duration(milliseconds: 1000);
+  static const _tooLongInPlace = Duration(milliseconds: 2200);
+
   /// So many pictures in a row may miss the card before waiting starts anew. A
   /// hand is never quite still, and in dim light an edge is easily lost.
   static const _misses = 2;
@@ -61,6 +66,9 @@ class _CardPageState extends State<CardPage> {
   bool _ready = false;
   bool _taking = false;
   bool _finished = false;
+
+  /// All pictures are taken and only need to be cut out.
+  bool _cutting = false;
   bool _failed = false;
 
   /// The cut out front, while the back is being taken.
@@ -70,7 +78,13 @@ class _CardPageState extends State<CardPage> {
   CardPlace _place = CardPlace.none;
   Corners? _last;
   final _clock = Stopwatch();
-  double _sharpest = 0;
+
+  /// Since when the card is in the frame, still or not.
+  final _inPlace = Stopwatch();
+
+  /// How sharp the last pictures were. Only a few, because the hand that turns
+  /// the card is often sharper than the back of the card.
+  final _sharp = <double>[];
   int _missed = 0;
   bool _glare = false;
 
@@ -136,8 +150,9 @@ class _CardPageState extends State<CardPage> {
     final card = findCard(image, frame);
     final place = placeInFrame(card, frame);
     final sharp = sharpness(image, frame);
-    // Fades, so that an earlier and richer scene does not count for ever.
-    _sharpest = math.max(_sharpest * .97, sharp);
+    _sharp.add(sharp);
+    if (_sharp.length > 6) _sharp.removeAt(0);
+    final isSharp = sharp > _sharp.reduce(math.max) * .7;
     final last = _last;
     _last = card;
 
@@ -148,7 +163,7 @@ class _CardPageState extends State<CardPage> {
       final turned =
           front != null &&
           place == CardPlace.inPlace &&
-          sharp > _sharpest * .7 &&
+          isSharp &&
           !sameLook(front, look(image, frame));
       _gone = turned || place != CardPlace.inPlace ? _gone + 1 : 0;
       if (_gone >= 3) {
@@ -160,17 +175,27 @@ class _CardPageState extends State<CardPage> {
       }
       return;
     }
-    _seen = look(image, frame);
+    final before = _seen;
+    final now = _seen = look(image, frame);
     final glares = glare(image, frame) > .04;
+    final isInPlace = place == CardPlace.inPlace;
+    // The edges found can jump to a printed line and back while the card itself
+    // does not move, so either sign is enough.
+    final steady =
+        isInPlace &&
+        ((last != null && _moved(last, card!) < frame.width * .02) ||
+            (before != null && lookChange(before, now) < 4));
+    if (isInPlace) _inPlace.start();
+    final waited = _inPlace.elapsed;
     final still =
-        place == CardPlace.inPlace &&
-        last != null &&
-        _moved(last, card!) < frame.width * .02 &&
-        sharp > _sharpest * .7;
+        isInPlace &&
+        (steady && (isSharp || waited >= _longInPlace) ||
+            waited >= _tooLongInPlace);
     if (still) {
       _missed = 0;
       _clock.start();
-      if (_clock.elapsed >= (glares ? _stillInGlare : _still)) {
+      if (_clock.elapsed >= (glares ? _stillInGlare : _still) ||
+          waited >= _tooLongInPlace) {
         _take();
         return;
       }
@@ -178,6 +203,11 @@ class _CardPageState extends State<CardPage> {
       _clock
         ..stop()
         ..reset();
+      if (!isInPlace) {
+        _inPlace
+          ..stop()
+          ..reset();
+      }
     } else if (_clock.isRunning && place != CardPlace.inPlace) {
       // Do not let the hint flicker.
       if (card == null) _last = last;
@@ -201,11 +231,14 @@ class _CardPageState extends State<CardPage> {
   void _startOver({required bool mustLeave}) {
     _place = CardPlace.none;
     _last = null;
-    _sharpest = 0;
+    _sharp.clear();
     _gone = 0;
     _missed = 0;
     _glare = false;
     _mustLeave = mustLeave;
+    _inPlace
+      ..stop()
+      ..reset();
     _clock
       ..stop()
       ..reset();
@@ -232,6 +265,7 @@ class _CardPageState extends State<CardPage> {
           _startOver(mustLeave: true);
         });
       } else {
+        setState(() => _cutting = true);
         await _finish([front, side]);
       }
     } catch (error, stack) {
@@ -239,6 +273,7 @@ class _CardPageState extends State<CardPage> {
       if (!mounted) return;
       setState(() {
         _failed = true;
+        _cutting = false;
         _startOver(mustLeave: _front != null);
       });
       if (error is TimeoutException) await _reopen();
@@ -258,7 +293,7 @@ class _CardPageState extends State<CardPage> {
   }
 
   Future<void> _frontOnly() async {
-    setState(() => _taking = true);
+    setState(() => _taking = _cutting = true);
     try {
       await _finish([_front!]);
     } catch (error, stack) {
@@ -272,7 +307,7 @@ class _CardPageState extends State<CardPage> {
     _discard(_front);
     setState(() {
       _front = null;
-      _taking = false;
+      _taking = _cutting = false;
       _startOver(mustLeave: false);
     });
   }
@@ -281,6 +316,7 @@ class _CardPageState extends State<CardPage> {
       Navigator.pop(context, (paths: const <String>[], otherScanner: true));
 
   String get _hint {
+    if (_cutting) return 'Çekildi, kartı kaldırabilirsin.\nHazırlanıyor…';
     if (_taking) return 'Çekiliyor, sabit tut…';
     if (_failed) return 'Fotoğraf çekilemedi. Yeniden dene.';
     if (_mustLeave) return 'Ön yüz tamam. Şimdi kartı çevir.';

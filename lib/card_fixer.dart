@@ -456,10 +456,19 @@ void livenColors(List<img.Image> sides) {
       final r = pixel.r.toInt(), g = pixel.g.toInt(), b = pixel.b.toInt();
       final strongest = math.max(r, math.max(g, b));
       final scale = curve[strongest] / math.max(1, strongest);
+      final red = (curve[r] + r * scale) / 2;
+      final green = (curve[g] + g * scale) / 2;
+      final blue = (curve[b] + b * scale) / 2;
+      // White still looks a little grey next to white paper. Only light places
+      // without a strong colour are lifted, and never up to the limit.
+      final weakest = math.min(red, math.min(green, blue));
+      final most = math.max(red, math.max(green, blue));
+      final part = ((weakest - 150) / 50).clamp(0.0, 1.0);
+      final lift = 1 + (246 / math.max(1, most) - 1).clamp(0.0, .1) * part;
       pixel.setRgb(
-        math.min(255, (curve[r] + r * scale) / 2).round(),
-        math.min(255, (curve[g] + g * scale) / 2).round(),
-        math.min(255, (curve[b] + b * scale) / 2).round(),
+        (red * lift).round().clamp(0, 255),
+        (green * lift).round().clamp(0, 255),
+        (blue * lift).round().clamp(0, 255),
       );
     }
   }

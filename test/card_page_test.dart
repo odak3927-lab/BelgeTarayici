@@ -232,4 +232,90 @@ void main() {
     expect(camera.photos, 2);
     expect(shots?.paths, hasLength(2));
   });
+
+  /// How long the camera must look at [pictures], one after the other, until
+  /// another photo is taken.
+  Future<int> wait(WidgetTester tester, List<GreyImage> pictures) async {
+    final before = camera.photos;
+    final clock = Stopwatch()..start();
+    for (var i = 0; camera.photos == before && i < 150; i++) {
+      camera.seen.add(pictures[i % pictures.length]);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 40)),
+      );
+      await tester.pump();
+    }
+    return clock.elapsedMilliseconds;
+  }
+
+  GreyImage striped(int step, int dark) {
+    final bytes = Uint8List.fromList(card.bytes);
+    for (var y = 230; y < 410; y++) {
+      for (var x = 80; x < 400; x++) {
+        if (x ~/ step % 3 == 0) bytes[y * 480 + x] = dark;
+      }
+    }
+    return GreyImage(bytes, 480, 640);
+  }
+
+  testWidgets('a plain back is taken as soon as a busy front', (tester) async {
+    await open(tester);
+    await wait(tester, [striped(4, 20)]);
+    // The hand that turns the card, much sharper than the back.
+    await show(tester, table, const Duration(milliseconds: 300));
+    final hand = GreyImage(
+      Uint8List.fromList([
+        for (var i = 0; i < 480 * 640; i++) i % 6 < 3 ? 20 : 230,
+      ]),
+      480,
+      640,
+    );
+    await show(tester, hand, const Duration(milliseconds: 200));
+    expect(await wait(tester, [striped(60, 170)]), lessThan(1100));
+    expect(camera.photos, 2);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a restless hand does not keep the camera waiting', (
+    tester,
+  ) async {
+    GreyImage moved(int by) {
+      final bytes = Uint8List.fromList(table.bytes);
+      for (var y = 194 + by; y < 446 + by; y++) {
+        bytes.fillRange(y * 480 + 40 + by, y * 480 + 440 + by, 200);
+        if (y < 240 || y > 400) continue;
+        for (var x = 100 + by; x < 380; x += 40) {
+          bytes.fillRange(y * 480 + x, y * 480 + x + 20, 40);
+        }
+      }
+      return GreyImage(bytes, 480, 640);
+    }
+
+    await open(tester);
+    expect(await wait(tester, [moved(-8), moved(8)]), lessThan(3500));
+    expect(camera.photos, 1);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('says at once that the back is taken', (tester) async {
+    final cuts = Completer<String>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CardPage(
+          openCamera: () => camera,
+          cut: (photo, _) => cuts.future,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('shutter')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('shutter')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('kartı kaldırabilirsin'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    cuts.complete('/yok.jpg');
+    await tester.pump();
+  });
 }

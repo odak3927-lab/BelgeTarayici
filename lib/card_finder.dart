@@ -227,6 +227,15 @@ Float64List look(GreyImage image, math.Rectangle<double> frame) {
   return sums;
 }
 
+/// How much two looks differ, in steps of brightness.
+double lookChange(Float64List a, Float64List b) {
+  var sum = 0.0;
+  for (var i = 0; i < a.length; i++) {
+    sum += (a[i] - b[i]).abs();
+  }
+  return sum / a.length;
+}
+
 /// Whether two looks can be the same side of a card, whatever the light.
 bool sameLook(Float64List a, Float64List b) {
   double mean(Float64List values) =>
