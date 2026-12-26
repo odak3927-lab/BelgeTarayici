@@ -1,0 +1,84 @@
+import 'dart:io';
+
+import 'package:belge_tarayici/document_store.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+void main() {
+  late Directory temp;
+  late DocumentStore store;
+
+  setUp(() async {
+    temp = await Directory.systemTemp.createTemp('belge_test');
+    store = DocumentStore(Directory(p.join(temp.path, 'taramalar')));
+  });
+  tearDown(() => temp.delete(recursive: true));
+
+  Future<String> source(String name) async {
+    final file = File(p.join(temp.path, name));
+    await file.writeAsString(name);
+    return file.path;
+  }
+
+  Future<ScannedDocument> add(DateTime now) async => store.add(
+    pdfPath: await source('a.pdf'),
+    pagePaths: [await source('ilk'), await source('ikinci')],
+    now: now,
+  );
+
+  test('is empty before the first scan', () async {
+    expect(await store.list(), isEmpty);
+  });
+
+  test('keeps the PDF and the page order', () async {
+    await add(DateTime(2026, 12, 26, 8, 5));
+    final document = (await store.list()).single;
+    expect(document.name, 'Tarama 26.12.2026 08.05');
+    expect(await File(document.pdfPath).readAsString(), 'a.pdf');
+    expect(
+      [for (final path in document.pagePaths) await File(path).readAsString()],
+      ['ilk', 'ikinci'],
+    );
+  });
+
+  test('lists the newest scan first', () async {
+    await add(DateTime(2026, 1, 1));
+    await add(DateTime(2026, 1, 3));
+    await add(DateTime(2026, 1, 2));
+    expect([for (final d in await store.list()) d.createdAt.day], [3, 2, 1]);
+  });
+
+  test('renames and deletes', () async {
+    final document = await add(DateTime(2026));
+    await store.rename(document, '  Kira sözleşmesi ');
+    final renamed = (await store.list()).single;
+    expect(renamed.name, 'Kira sözleşmesi');
+    expect(renamed.createdAt, DateTime(2026));
+    await store.delete(renamed);
+    expect(await store.list(), isEmpty);
+  });
+
+  test('a failed save leaves nothing behind', () async {
+    await expectLater(
+      store.add(pdfPath: await source('a.pdf'), pagePaths: ['/yok.jpg']),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(await store.root.list().toList(), isEmpty);
+  });
+
+  test('still shows a scan whose details are damaged', () async {
+    final document = await add(DateTime(2026, 5, 4));
+    await File(p.join(document.directory.path, 'bilgi.json'))
+        .writeAsString('{');
+    expect((await store.list()).single.createdAt, DateTime(2026, 5, 4));
+  });
+
+  test('search ignores Turkish letter case', () {
+    expect(searchKey('İSTANBUL FIŞ'), searchKey('istanbul fış'));
+  });
+
+  test('share name is a valid file name', () {
+    expect(pdfShareName('Fatura 1/2: Ocak'), 'Fatura 1-2- Ocak.pdf');
+    expect(pdfShareName(' '), 'Belge.pdf');
+  });
+}
