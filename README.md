@@ -3,6 +3,7 @@
 Android telefonlar için sade bir belge tarayıcı.
 
 - Sayfayı otomatik bulur, çeker, kırpar ve düzeltir.
+- Eğri satırları düzeltir, kitap sırtının gölgesini temizler. Orijinal tarama da saklanır.
 - Birden çok sayfayı tek PDF'te toplar.
 - Taramaları listeler, arar, yeniden adlandırır, siler ve paylaşır.
 - Üyelik ve sunucu yoktur. Taramalar telefonda kalır.

@@ -31,15 +31,38 @@ class FakeStore extends DocumentStore {
     return document;
   }
 
-  @override
-  Future<void> rename(ScannedDocument document, String name) async {
-    documents[documents.indexOf(document)] = ScannedDocument(
-      directory: document.directory,
-      name: name,
-      createdAt: document.createdAt,
-      pagePaths: document.pagePaths,
+  bool fixFails = false;
+
+  ScannedDocument _change(ScannedDocument old, {String? name, bool? original}) {
+    final changed = ScannedDocument(
+      directory: old.directory,
+      name: name ?? old.name,
+      createdAt: old.createdAt,
+      pagePaths: old.pagePaths,
+      hasFixed: true,
+      showsOriginal: original ?? old.showsOriginal,
     );
+    final index = documents.indexWhere(
+      (other) => other.directory.path == old.directory.path,
+    );
+    return documents[index] = changed;
   }
+
+  @override
+  Future<ScannedDocument> addFixed(ScannedDocument document) async {
+    if (fixFails) throw Exception('fix');
+    return _change(document);
+  }
+
+  @override
+  Future<ScannedDocument> showOriginal(
+    ScannedDocument document,
+    bool original,
+  ) async => _change(document, original: original);
+
+  @override
+  Future<void> rename(ScannedDocument document, String name) async =>
+      _change(document, name: name);
 
   @override
   Future<void> delete(ScannedDocument document) async =>
@@ -86,6 +109,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Tarama 1'), findsOneWidget);
     expect(find.textContaining('2 sayfa'), findsOneWidget);
+  });
+
+  testWidgets('switches to the original scan and back', (tester) async {
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tara'));
+    await tester.pumpAndSettle();
+    await choose(tester, 'Orijinal taramaya dön');
+    expect(store.documents.single.showsOriginal, isTrue);
+    await choose(tester, 'Düzeltilmiş hâline dön');
+    expect(store.documents.single.showsOriginal, isFalse);
+  });
+
+  testWidgets('a failed correction still saves the scan', (tester) async {
+    store.fixFails = true;
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tara'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(store.documents, hasLength(1));
+    expect(find.textContaining('olduğu gibi kaydedildi'), findsOneWidget);
   });
 
   testWidgets('backing out of the scanner saves nothing', (tester) async {

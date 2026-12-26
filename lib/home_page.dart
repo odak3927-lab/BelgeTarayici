@@ -29,6 +29,7 @@ class _HomePageState extends State<HomePage> {
   List<ScannedDocument>? _documents;
   String _query = '';
   bool _scanning = false;
+  bool _fixing = false;
 
   @override
   void initState() {
@@ -77,24 +78,52 @@ class _HomePageState extends State<HomePage> {
       if (result == null) return;
       final (:pdfPath, :pagePaths) = result;
       await _guard(() async {
-        final document = await widget.store.add(
+        // Saved before it is corrected, so the scan is safe whatever happens.
+        var document = await widget.store.add(
           pdfPath: pdfPath,
           pagePaths: pagePaths,
         );
+        if (mounted) setState(() => _fixing = true);
         await _reload();
-        if (mounted) _open(document);
+        try {
+          document = await widget.store.addFixed(document);
+        } catch (error, stack) {
+          debugPrint('Correction failed: $error\n$stack');
+          _notify('Sayfalar düzeltilemedi, tarama olduğu gibi kaydedildi.');
+        }
+        await _reload();
+        final stillListed = _documents?.any(
+          (other) => other.directory.path == document.directory.path,
+        );
+        // Do not cover another document that was opened in the meantime.
+        if (mounted &&
+            stillListed == true &&
+            (ModalRoute.of(context)?.isCurrent ?? true)) {
+          _open(document);
+        }
       }, 'Tarama kaydedilemedi. Telefonda boş yer olduğundan emin ol.');
     } finally {
-      if (mounted) setState(() => _scanning = false);
+      if (mounted) {
+        setState(() {
+          _scanning = false;
+          _fixing = false;
+        });
+      }
     }
   }
 
-  void _open(ScannedDocument document) {
-    Navigator.of(context).push(
+  Future<void> _open(ScannedDocument document) async {
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => DocumentPage(document: document, share: widget.share),
+        builder: (_) => DocumentPage(
+          document: document,
+          store: widget.store,
+          share: widget.share,
+        ),
       ),
     );
+    // The user may have switched between the corrected and original pages.
+    await _guard(_reload, 'Taramalar okunamadı.');
   }
 
   Future<void> _rename(ScannedDocument document) async {
@@ -151,8 +180,13 @@ class _HomePageState extends State<HomePage> {
       appBar: AppBar(title: const Text('Belgelerim')),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _scanning ? null : _scan,
-        icon: const Icon(Icons.document_scanner_outlined),
-        label: const Text('Tara'),
+        icon: _fixing
+            ? const SizedBox.square(
+                dimension: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.document_scanner_outlined),
+        label: Text(_fixing ? 'Sayfalar düzeltiliyor…' : 'Tara'),
       ),
       body: _body(),
     );

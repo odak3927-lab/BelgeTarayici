@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:belge_tarayici/document_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -71,6 +72,36 @@ void main() {
     await File(p.join(document.directory.path, 'bilgi.json'))
         .writeAsString('{');
     expect((await store.list()).single.createdAt, DateTime(2026, 5, 4));
+  });
+
+  test('keeps the original next to the corrected version', () async {
+    store = DocumentStore(
+      store.root,
+      fix: (paths) async => (
+        pages: [
+          for (final _ in paths) Uint8List.fromList([1]),
+        ],
+        pdf: Uint8List.fromList([2]),
+      ),
+    );
+    final fixed = await store.addFixed(await add(DateTime(2026)));
+    expect(fixed.hasFixed, isTrue);
+    expect(await File(fixed.pdfPath).readAsBytes(), [2]);
+    expect(fixed.pagePaths, hasLength(2));
+    expect(await File(fixed.pagePaths.first).readAsBytes(), [1]);
+
+    await store.showOriginal(fixed, true);
+    await store.rename((await store.list()).single, 'Yeni ad');
+    final original = (await store.list()).single;
+    expect(original.showsOriginal, isTrue);
+    expect(await File(original.pdfPath).readAsString(), 'a.pdf');
+    expect(await File(original.pagePaths.first).readAsString(), 'ilk');
+  });
+
+  test('a page that needs no correction stays as scanned', () async {
+    store = DocumentStore(store.root, fix: (_) async => null);
+    final document = await store.addFixed(await add(DateTime(2026)));
+    expect(document.hasFixed, isFalse);
   });
 
   test('search ignores Turkish letter case', () {

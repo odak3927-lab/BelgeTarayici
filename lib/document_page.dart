@@ -6,36 +6,70 @@ import 'document_store.dart';
 import 'share.dart';
 
 /// Shows a scan's pages one under the other; pinch to zoom.
-class DocumentPage extends StatelessWidget {
-  const DocumentPage({super.key, required this.document, required this.share});
+class DocumentPage extends StatefulWidget {
+  const DocumentPage({
+    super.key,
+    required this.document,
+    required this.store,
+    required this.share,
+  });
 
   final ScannedDocument document;
+  final DocumentStore store;
   final ShareFunction share;
 
-  Future<void> _share(BuildContext context) async {
+  @override
+  State<DocumentPage> createState() => _DocumentPageState();
+}
+
+class _DocumentPageState extends State<DocumentPage> {
+  late ScannedDocument _document = widget.document;
+
+  Future<void> _guard(Future<void> Function() action, String message) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await share(document);
+      await action();
     } catch (error, stack) {
-      debugPrint('Share failed: $error\n$stack');
-      messenger.showSnackBar(
-        const SnackBar(content: Text('Belge paylaşılamadı.')),
-      );
+      debugPrint('$message $error\n$stack');
+      messenger.showSnackBar(SnackBar(content: Text(message)));
     }
+  }
+
+  Future<void> _switchVersion() async {
+    final changed = await widget.store.showOriginal(
+      _document,
+      !_document.showsOriginal,
+    );
+    if (mounted) setState(() => _document = changed);
   }
 
   @override
   Widget build(BuildContext context) {
-    final pages = document.pagePaths;
+    final pages = _document.pagePaths;
     return Scaffold(
       appBar: AppBar(
-        title: Text(document.name),
+        title: Text(_document.name),
         actions: [
           IconButton(
-            onPressed: () => _share(context),
+            onPressed: () =>
+                _guard(() => widget.share(_document), 'Belge paylaşılamadı.'),
             tooltip: 'Paylaş',
             icon: const Icon(Icons.share_outlined),
           ),
+          if (_document.hasFixed)
+            PopupMenuButton<void>(
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  onTap: () =>
+                      _guard(_switchVersion, 'Görünüm değiştirilemedi.'),
+                  child: Text(
+                    _document.showsOriginal
+                        ? 'Düzeltilmiş hâline dön'
+                        : 'Orijinal taramaya dön',
+                  ),
+                ),
+              ],
+            ),
         ],
       ),
       body: InteractiveViewer(

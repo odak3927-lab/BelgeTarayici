@@ -3,32 +3,48 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'document_fixer.dart';
+
 /// A saved scan: one PDF plus a JPEG of every page.
+///
+/// A corrected version may exist next to the original scan. [pdfPath] and
+/// [pagePaths] belong to the version the user has chosen.
 class ScannedDocument {
   const ScannedDocument({
     required this.directory,
     required this.name,
     required this.createdAt,
     required this.pagePaths,
+    this.hasFixed = false,
+    this.showsOriginal = false,
   });
 
   final Directory directory;
   final String name;
   final DateTime createdAt;
   final List<String> pagePaths;
+  final bool hasFixed;
+  final bool showsOriginal;
 
-  String get pdfPath => p.join(directory.path, DocumentStore.pdfFileName);
+  String get pdfPath => p.join(
+    directory.path,
+    hasFixed && !showsOriginal
+        ? DocumentStore.fixedPdfFileName
+        : DocumentStore.pdfFileName,
+  );
 }
 
 /// Keeps scans in the app's private storage, one folder per document.
 class DocumentStore {
-  DocumentStore(this.root);
+  DocumentStore(this.root, {this.fix = fixPages});
 
   static const pdfFileName = 'belge.pdf';
+  static const fixedPdfFileName = 'duzgun.pdf';
   static const _metaFileName = 'bilgi.json';
   static const _pendingPrefix = '.yeni-';
 
   final Directory root;
+  final Future<FixedPages?> Function(List<String> paths) fix;
 
   Future<List<ScannedDocument>> list() async {
     if (!await root.exists()) return [];
@@ -57,10 +73,9 @@ class DocumentStore {
     try {
       await File(pdfPath).copy(p.join(pending.path, pdfFileName));
       for (final (index, path) in pagePaths.indexed) {
-        final number = (index + 1).toString().padLeft(4, '0');
-        await File(path).copy(p.join(pending.path, 'sayfa_$number.jpg'));
+        await File(path).copy(p.join(pending.path, _pageName('sayfa', index)));
       }
-      await _writeMeta(pending, defaultName(createdAt), createdAt);
+      await _writeMeta(pending, defaultName(createdAt), createdAt, false);
       // The document appears in the list only once it is complete.
       final saved = await pending.rename(p.join(root.path, id));
       return (await _read(saved))!;
@@ -70,21 +85,61 @@ class DocumentStore {
     }
   }
 
-  Future<void> rename(ScannedDocument document, String name) =>
-      _writeMeta(document.directory, name.trim(), document.createdAt);
+  /// Adds a straightened and cleaned version next to the original scan.
+  Future<ScannedDocument> addFixed(ScannedDocument document) async {
+    final fixed = await fix(document.pagePaths);
+    if (fixed == null) return document;
+    final folder = document.directory.path;
+    for (final (index, page) in fixed.pages.indexed) {
+      await File(p.join(folder, _pageName('duzgun', index))).writeAsBytes(page);
+    }
+    // The corrected version counts only once its PDF is in place.
+    final pdf = p.join(folder, fixedPdfFileName);
+    await File('$pdf.tmp').writeAsBytes(fixed.pdf, flush: true);
+    await File('$pdf.tmp').rename(pdf);
+    return (await _read(document.directory))!;
+  }
+
+  Future<ScannedDocument> showOriginal(
+    ScannedDocument document,
+    bool original,
+  ) async {
+    await _writeMeta(
+      document.directory,
+      document.name,
+      document.createdAt,
+      original,
+    );
+    return (await _read(document.directory))!;
+  }
+
+  Future<void> rename(ScannedDocument document, String name) => _writeMeta(
+    document.directory,
+    name.trim(),
+    document.createdAt,
+    document.showsOriginal,
+  );
 
   Future<void> delete(ScannedDocument document) =>
       document.directory.delete(recursive: true);
+
+  static String _pageName(String prefix, int index) =>
+      '${prefix}_${(index + 1).toString().padLeft(4, '0')}.jpg';
 
   Future<void> _writeMeta(
     Directory dir,
     String name,
     DateTime createdAt,
+    bool showsOriginal,
   ) async {
     final target = p.join(dir.path, _metaFileName);
     final temp = File('$target.tmp');
     await temp.writeAsString(
-      jsonEncode({'name': name, 'createdAt': createdAt.toIso8601String()}),
+      jsonEncode({
+        'name': name,
+        'createdAt': createdAt.toIso8601String(),
+        'showsOriginal': showsOriginal,
+      }),
       flush: true,
     );
     await temp.rename(target);
@@ -99,25 +154,32 @@ class DocumentStore {
         ? (await dir.stat()).modified
         : DateTime.fromMicrosecondsSinceEpoch(id);
     var name = defaultName(createdAt);
+    var showsOriginal = false;
     try {
       final meta = jsonDecode(
         await File(p.join(dir.path, _metaFileName)).readAsString(),
       );
       createdAt = DateTime.parse(meta['createdAt'] as String);
       name = meta['name'] as String;
+      // Missing in documents saved by version 1.0.
+      showsOriginal = meta['showsOriginal'] == true;
     } catch (_) {
       // Keep the values derived from the folder.
     }
 
+    final hasFixed = await File(p.join(dir.path, fixedPdfFileName)).exists();
+    final prefix = hasFixed && !showsOriginal ? 'duzgun_' : 'sayfa_';
     final pages = [
       await for (final file in dir.list())
-        if (file is File && p.extension(file.path) == '.jpg') file.path,
+        if (file is File && p.basename(file.path).startsWith(prefix)) file.path,
     ]..sort();
     return ScannedDocument(
       directory: dir,
       name: name,
       createdAt: createdAt,
       pagePaths: pages,
+      hasFixed: hasFixed,
+      showsOriginal: showsOriginal,
     );
   }
 }
