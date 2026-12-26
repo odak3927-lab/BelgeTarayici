@@ -13,13 +13,13 @@ typedef ReadWord = ({String text, double confidence});
 /// has is not given up for one that it does not have. Numbers and web addresses
 /// stay as they were first read.
 String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
-  final first = line
+  final first = _withoutPencil(line)
       .replaceAll('ș', 'ş')
       .replaceAll('Ș', 'Ş')
       .split(RegExp(r'\s+'))
       .where((w) => w.isNotEmpty)
       .toList();
-  if (first.isEmpty) return line;
+  if (first.isEmpty) return '';
   if (second.isEmpty) return _emptyParentheses(_correct(first, known));
 
   // Match the words in order, at the lowest total difference. Either reading
@@ -89,6 +89,22 @@ String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
   }
   return _emptyParentheses(_correct(out, known));
 }
+
+/// Removes what pencil lines under and beside the words are read as. A web or
+/// file address keeps such marks, and so does a line to write on.
+String _withoutPencil(String line) => line
+    .split(' ')
+    .map(
+      (word) => _address.hasMatch(word) || _blank.hasMatch(word)
+          ? word
+          : word.replaceAll(_pencil, ''),
+    )
+    .where((word) => word.isNotEmpty)
+    .join(' ');
+
+final _pencil = RegExp(r'^[_\\|~¬]+|[_\\|~¬]+$');
+final _blank = RegExp(r'__|\.\.\.');
+final _address = RegExp(r'[@/:]|\w[_\\]\w');
 
 /// Whether the second reading ran the word at [i] together with its neighbour.
 bool _isJoined(List<String> first, int i, String second) {

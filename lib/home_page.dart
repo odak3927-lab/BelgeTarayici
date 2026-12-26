@@ -53,6 +53,9 @@ class _HomePageState extends State<HomePage> {
   bool _scanning = false;
   bool _fixing = false;
 
+  /// Folders of the documents ticked for deleting; null when not choosing.
+  Set<String>? _chosen;
+
   @override
   void initState() {
     super.initState();
@@ -232,12 +235,20 @@ class _HomePageState extends State<HomePage> {
     }, 'Ad değiştirilemedi.');
   }
 
-  Future<void> _delete(ScannedDocument document) async {
+  Future<void> _delete(List<ScannedDocument> documents) async {
+    if (documents.isEmpty) return;
+    final one = documents.length == 1;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Belge silinsin mi?'),
-        content: Text('"${document.name}" kalıcı olarak silinecek.'),
+        title: Text(
+          one ? 'Belge silinsin mi?' : '${documents.length} belge silinsin mi?',
+        ),
+        content: Text(
+          one
+              ? '"${documents.single.name}" kalıcı olarak silinecek.'
+              : 'Seçtiğin belgeler kalıcı olarak silinecek.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -251,10 +262,24 @@ class _HomePageState extends State<HomePage> {
       ),
     );
     if (confirmed != true) return;
+    if (mounted) setState(() => _chosen = null);
     await _guard(() async {
-      await widget.store.delete(document);
-      await _reload();
-    }, 'Belge silinemedi.');
+      try {
+        for (final document in documents) {
+          await widget.store.delete(document);
+        }
+      } finally {
+        await _reload();
+      }
+    }, one ? 'Belge silinemedi.' : 'Bazı belgeler silinemedi.');
+  }
+
+  void _choose(ScannedDocument document) {
+    final path = document.directory.path;
+    setState(() {
+      final chosen = _chosen ??= {};
+      if (!chosen.remove(path)) chosen.add(path);
+    });
   }
 
   void _run(_Action action, ScannedDocument document) {
@@ -266,34 +291,84 @@ class _HomePageState extends State<HomePage> {
       case _Action.rename:
         _rename(document);
       case _Action.delete:
-        _delete(document);
+        _delete([document]);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final choosing = _chosen != null;
+    return PopScope(
+      // The back button ends choosing before it closes the app.
+      canPop: !choosing,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) setState(() => _chosen = null);
+      },
+      child: _screen(choosing),
+    );
+  }
+
+  AppBar _choosingBar() {
+    final chosen = [
+      for (final document in _documents ?? const <ScannedDocument>[])
+        if (_chosen!.contains(document.directory.path)) document,
+    ];
+    return AppBar(
+      leading: IconButton(
+        onPressed: () => setState(() => _chosen = null),
+        tooltip: 'Vazgeç',
+        icon: const Icon(Icons.close),
+      ),
+      title: Text(
+        chosen.isEmpty ? 'Belge seç' : '${chosen.length} belge seçildi',
+      ),
+      actions: [
+        IconButton(
+          onPressed: () {
+            final all = {
+              for (final document in _matches) document.directory.path,
+            };
+            setState(() => _chosen = _chosen!.containsAll(all) ? {} : all);
+          },
+          tooltip: 'Tümünü seç',
+          icon: const Icon(Icons.select_all),
+        ),
+        IconButton(
+          onPressed: chosen.isEmpty ? null : () => _delete(chosen),
+          tooltip: 'Seçilenleri sil',
+          icon: const Icon(Icons.delete_outline),
+        ),
+      ],
+    );
+  }
+
+  Widget _screen(bool choosing) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Belgelerim'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16),
-            child: Text(
-              'Sürüm ${widget.version}',
-              style: Theme.of(context).textTheme.bodySmall,
+      appBar: choosing
+          ? _choosingBar()
+          : AppBar(
+              title: const Text('Belgelerim'),
+              actions: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 16),
+                  child: Text(
+                    'Sürüm ${widget.version}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _scanning ? null : () => _start(_Tool.scan),
-        tooltip: 'Belge tara',
-        child: const Icon(Icons.photo_camera_outlined),
-      ),
+      floatingActionButton: choosing
+          ? null
+          : FloatingActionButton(
+              onPressed: _scanning ? null : () => _start(_Tool.scan),
+              tooltip: 'Belge tara',
+              child: const Icon(Icons.photo_camera_outlined),
+            ),
       body: Column(
         children: [
           // Leaves room for the search results above the keyboard.
-          if (MediaQuery.viewInsetsOf(context).bottom == 0)
+          if (!choosing && MediaQuery.viewInsetsOf(context).bottom == 0)
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
               child: Row(
@@ -323,6 +398,15 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// The documents that the search leaves over.
+  List<ScannedDocument> get _matches {
+    final key = searchKey(_query.trim());
+    return [
+      for (final document in _documents ?? const <ScannedDocument>[])
+        if (searchKey(document.name).contains(key)) document,
+    ];
+  }
+
   Widget _body() {
     final documents = _documents;
     if (documents == null) {
@@ -334,19 +418,27 @@ class _HomePageState extends State<HomePage> {
         text: 'Henüz belge yok.\nBaşlamak için Tara düğmesine dokun.',
       );
     }
-    final key = searchKey(_query.trim());
-    final matches = [
-      for (final document in documents)
-        if (searchKey(document.name).contains(key)) document,
-    ];
+    final matches = _matches;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(
-            'Son belgeler',
-            style: Theme.of(context).textTheme.titleLarge,
+          padding: const EdgeInsets.only(left: 16, right: 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Son belgeler',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              if (_chosen == null)
+                TextButton.icon(
+                  onPressed: () => setState(() => _chosen = {}),
+                  icon: const Icon(Icons.check_box_outlined),
+                  label: const Text('Seç'),
+                ),
+            ],
           ),
         ),
         Padding(
@@ -380,6 +472,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _tile(ScannedDocument document) {
+    final chosen = _chosen;
     return ListTile(
       key: ValueKey(document.directory.path),
       contentPadding: const EdgeInsets.only(left: 16, right: 4),
@@ -389,16 +482,26 @@ class _HomePageState extends State<HomePage> {
         '${formatDate(document.createdAt)} · '
         '${document.pagePaths.length} sayfa',
       ),
-      onTap: () => _open(document),
-      trailing: PopupMenuButton<_Action>(
-        onSelected: (action) => _run(action, document),
-        itemBuilder: (_) => const [
-          PopupMenuItem(value: _Action.text, child: Text('Metne çevir')),
-          PopupMenuItem(value: _Action.share, child: Text('Paylaş')),
-          PopupMenuItem(value: _Action.rename, child: Text('Yeniden adlandır')),
-          PopupMenuItem(value: _Action.delete, child: Text('Sil')),
-        ],
-      ),
+      selected: chosen?.contains(document.directory.path) ?? false,
+      onTap: () => chosen == null ? _open(document) : _choose(document),
+      onLongPress: () => _choose(document),
+      trailing: chosen != null
+          ? Checkbox(
+              value: chosen.contains(document.directory.path),
+              onChanged: (_) => _choose(document),
+            )
+          : PopupMenuButton<_Action>(
+              onSelected: (action) => _run(action, document),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: _Action.text, child: Text('Metne çevir')),
+                PopupMenuItem(value: _Action.share, child: Text('Paylaş')),
+                PopupMenuItem(
+                  value: _Action.rename,
+                  child: Text('Yeniden adlandır'),
+                ),
+                PopupMenuItem(value: _Action.delete, child: Text('Sil')),
+              ],
+            ),
     );
   }
 }

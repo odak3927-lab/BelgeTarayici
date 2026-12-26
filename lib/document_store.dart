@@ -41,7 +41,7 @@ class DocumentStore {
   static const pdfFileName = 'belge.pdf';
   static const fixedPdfFileName = 'duzgun.pdf';
   // Raise the number when reading improves, so that old results are redone.
-  static const _textSuffix = '.metin5.txt';
+  static const _textSuffix = '.metin6.txt';
   static const _metaFileName = 'bilgi.json';
   static const _pendingPrefix = '.yeni-';
 

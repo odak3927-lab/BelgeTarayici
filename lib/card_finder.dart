@@ -77,19 +77,19 @@ CardPlace placeInFrame(Corners? card, math.Rectangle<double> frame) {
   final (:topLeft, :topRight, :bottomLeft, :bottomRight) = card;
   final width =
       (topLeft.distanceTo(topRight) + bottomLeft.distanceTo(bottomRight)) / 2;
-  if (width < frame.width * .82) return CardPlace.tooFar;
+  if (width < frame.width * .74) return CardPlace.tooFar;
   if (width > frame.width * 1.06) return CardPlace.tooClose;
   double slope(math.Point<double> a, math.Point<double> b) =>
       ((b.y - a.y) / (b.x - a.x)).abs();
   if (math.max(slope(topLeft, topRight), slope(bottomLeft, bottomRight)) >
-      .15) {
+      .18) {
     return CardPlace.askew;
   }
   final x = (topLeft.x + topRight.x + bottomLeft.x + bottomRight.x) / 4;
   final y = (topLeft.y + topRight.y + bottomLeft.y + bottomRight.y) / 4;
   final offX = (x - frame.left - frame.width / 2).abs();
   final offY = (y - frame.top - frame.height / 2).abs();
-  if (math.max(offX, offY) > frame.width * .07) return CardPlace.none;
+  if (math.max(offX, offY) > frame.width * .1) return CardPlace.none;
   return CardPlace.inPlace;
 }
 
@@ -189,6 +189,21 @@ double _unlikeCard(Corners corners, GreyImage image) {
   if (long == 0 || short == 0) return double.infinity;
   final skew = (ux * vx + uy * vy + uz * vz) / (long * short);
   return math.log(long / short / cardRatio).abs() + skew.abs();
+}
+
+/// The part of the frame, from 0 to 1, where a lamp blinds the camera.
+double glare(GreyImage image, math.Rectangle<double> frame) {
+  var bright = 0, count = 0;
+  final left = math.max(0, frame.left.round());
+  final right = math.min(image.width, frame.right.round());
+  final bottom = math.min(image.height, frame.bottom.round());
+  for (var y = math.max(0, frame.top.round()); y < bottom; y += 3) {
+    for (var x = left; x < right; x += 3) {
+      if (image.bytes[y * image.width + x] >= 252) bright++;
+      count++;
+    }
+  }
+  return count == 0 ? 0 : bright / count;
 }
 
 /// How sharp the picture is inside [frame]; only for comparing pictures of the
@@ -368,8 +383,8 @@ img.Image cutCard(img.Image photo, CardFrame frame) {
     ])
       img.Point(corner.x * scale, corner.y * scale),
   ]);
-  // Enough for 600 dots per inch; more only makes the files larger.
-  final target = math.min(2100, width).round();
+  // Enough for 500 dots per inch; more only makes everything slower.
+  final target = math.min(1700, width).round();
   return cutOut(photo, corners, target, (target / cardRatio).round());
 }
 

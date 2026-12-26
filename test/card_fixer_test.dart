@@ -287,4 +287,30 @@ void main() {
     expect(straightenCard(img.Image(width: 1000, height: 1400)), isNull);
     expect(straightenCard(img.Image(width: 1600, height: 1000)), isNull);
   });
+
+  test('evens out light that falls from one side', () {
+    img.Image card(double Function(double x) light) {
+      final card = img.Image(width: 856, height: 540);
+      for (final pixel in card) {
+        final portrait =
+            pixel.x > 60 && pixel.x < 280 && pixel.y > 120 && pixel.y < 420;
+        final value = (portrait ? 90 : 200) * light(pixel.x / 856);
+        pixel.setRgb(value, value, value);
+      }
+      return card;
+    }
+
+    final uneven = card((x) => 1.05 - .55 * x);
+    evenLight(uneven);
+    final left = uneven.getPixel(20, 270).r,
+        right = uneven.getPixel(835, 270).r;
+    expect(left - right, inInclusiveRange(-22, 22));
+    expect(uneven.getPixel(170, 270).r, lessThan(left * .6));
+
+    // A portrait alone is no reason to change anything.
+    final even = card((_) => 1);
+    evenLight(even);
+    expect(even.getPixel(20, 270).r, 200);
+    expect(even.getPixel(170, 270).r, 90);
+  });
 }

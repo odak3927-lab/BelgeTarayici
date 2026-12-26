@@ -3,18 +3,22 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
+import 'page_image.dart';
+import 'page_light.dart';
+
 /// Makes a scanned page look like a clean sheet: white paper, no neighbouring
 /// page or table at the sides, no edge shadows, and level text lines.
 /// Returns null when the page needs none of that, or is not a paper page.
 Uint8List? fixPage(Uint8List jpeg) {
   final decoded = img.decodeJpg(jpeg);
   if (decoded == null) return null;
-  var page = _Page.fromImage(decoded);
-  final paper = _paperColor(page);
+  var page = PageImage.fromImage(decoded);
+  final paper = PaperLight.find(page);
   if (paper == null) return null;
 
-  var changed = _whiten(page, paper);
-  changed = _cleanEdges(page) || changed;
+  // Another scanner's cleanup leaves a grainy strip where a shadow was.
+  var changed = paper.isWhite && _cleanEdges(page);
+  changed = paper.clean(page) || changed;
   final cropped = _cropNeighbours(page);
   if (cropped != null) {
     page = cropped;
@@ -26,204 +30,13 @@ Uint8List? fixPage(Uint8List jpeg) {
     page = _straighten(page, bend);
     changed = true;
   }
+  final lean = findLean(page.luma(), page.width, page.height);
+  if (lean != null) {
+    page = _upright(page, lean);
+    changed = true;
+  }
   return changed ? img.encodeJpg(page.toImage(), quality: 90) : null;
 }
-
-/// 8-bit RGB pixels.
-class _Page {
-  _Page(this.width, this.height, this.rgb);
-
-  factory _Page.fromImage(img.Image image) => _Page(
-    image.width,
-    image.height,
-    image
-        .convert(format: img.Format.uint8, numChannels: 3)
-        .getBytes(order: img.ChannelOrder.rgb),
-  );
-
-  final int width;
-  final int height;
-  final Uint8List rgb;
-
-  img.Image toImage() => img.Image.fromBytes(
-    width: width,
-    height: height,
-    bytes: rgb.buffer,
-    bytesOffset: rgb.offsetInBytes,
-    numChannels: 3,
-  );
-
-  Uint8List luma() {
-    final out = Uint8List(width * height);
-    for (var i = 0, j = 0; i < out.length; i++, j += 3) {
-      out[i] = (rgb[j] * 77 + rgb[j + 1] * 150 + rgb[j + 2] * 29) >> 8;
-    }
-    return out;
-  }
-}
-
-/// A small copy for finding things on the page.
-class _Small {
-  _Small._(this.width, this.height, this.scale, this.rgb);
-
-  factory _Small(_Page page) {
-    final scale = math.max(1, (page.width / 400).round());
-    final w = page.width ~/ scale, h = page.height ~/ scale;
-    final rgb = Uint8List(w * h * 3);
-    for (var y = 0; y < h; y++) {
-      for (var x = 0; x < w; x++) {
-        for (var c = 0; c < 3; c++) {
-          var sum = 0;
-          for (var dy = 0; dy < scale; dy++) {
-            var i = ((y * scale + dy) * page.width + x * scale) * 3 + c;
-            for (var dx = 0; dx < scale; dx++, i += 3) {
-              sum += page.rgb[i];
-            }
-          }
-          rgb[(y * w + x) * 3 + c] = sum ~/ (scale * scale);
-        }
-      }
-    }
-    return _Small._(w, h, scale, rgb);
-  }
-
-  final int width;
-  final int height;
-
-  /// Page pixels per small pixel.
-  final int scale;
-  final Uint8List rgb;
-
-  late final Uint8List luma = _Page(width, height, rgb).luma();
-}
-
-// ---------------------------------------------------------------------------
-// Paper
-
-/// The colour of the paper, or null when this is not a paper page.
-///
-/// A document has a light, colourless margin all around. A photo or a
-/// full-colour cover does not, and stays exactly as it was scanned.
-List<int>? _paperColor(_Page page) {
-  final small = _Small(page);
-  final w = small.width, h = small.height;
-  final outer = (w * .03).round(), inner = (w * .09).round();
-  final channels = [for (var c = 0; c < 3; c++) <int>[]];
-  var margin = 0, light = 0, lightMargin = 0;
-  for (var y = 0; y < h; y++) {
-    for (var x = 0; x < w; x++) {
-      final i = y * w + x;
-      final r = small.rgb[i * 3];
-      final g = small.rgb[i * 3 + 1];
-      final b = small.rgb[i * 3 + 2];
-      final spread = math.max(r, math.max(g, b)) - math.min(r, math.min(g, b));
-      final isLight = small.luma[i] > 160 && spread < 40;
-      if (isLight) light++;
-      final edge = math.min(math.min(x, w - 1 - x), math.min(y, h - 1 - y));
-      if (edge < outer || edge >= inner) continue;
-      margin++;
-      if (!isLight) continue;
-      lightMargin++;
-      channels[0].add(r);
-      channels[1].add(g);
-      channels[2].add(b);
-    }
-  }
-  if (lightMargin < margin * .85 || light < w * h * .55) return null;
-  return [for (final values in channels) (values..sort())[values.length ~/ 2]];
-}
-
-/// Turns grey or tinted paper white, in place, also where light falls off.
-/// Colours and writing keep their contrast to the paper.
-bool _whiten(_Page page, List<int> paper) {
-  if (paper.reduce(math.min) >= 243) return false;
-  final small = _Small(page);
-  const cell = 16;
-  final cols = (small.width / cell).ceil(), rows = (small.height / cell).ceil();
-  // How bright the paper is in each cell, compared with the whole page.
-  var level = List<double?>.filled(cols * rows, null);
-  for (var row = 0; row < rows; row++) {
-    for (var col = 0; col < cols; col++) {
-      final values = <double>[];
-      for (
-        var y = row * cell;
-        y < math.min(small.height, (row + 1) * cell);
-        y++
-      ) {
-        for (
-          var x = col * cell;
-          x < math.min(small.width, (col + 1) * cell);
-          x++
-        ) {
-          final i = (y * small.width + x) * 3;
-          final parts = [
-            for (var c = 0; c < 3; c++) small.rgb[i + c] / paper[c],
-          ];
-          final low = parts.reduce(math.min), high = parts.reduce(math.max);
-          // Printed colours and dark areas say nothing about the paper.
-          if (low > .6 && high - low < .07) values.add(low);
-        }
-      }
-      if (values.length < cell * cell * .35) continue;
-      values.sort();
-      level[row * cols + col] = values[(values.length * .8).floor()];
-    }
-  }
-  if (level.every((value) => value == null)) return false;
-  // Cells without paper take the level of the paper around them.
-  while (level.contains(null)) {
-    level = _around(level, cols, rows, onlyMissing: true);
-  }
-  level = _around(level, cols, rows, onlyMissing: false);
-
-  final w = page.width;
-  final step = cell * small.scale;
-  for (var y = 0; y < page.height; y++) {
-    final v = (y / step - .5).clamp(0.0, rows - 1.0);
-    final top = v.floor(), bottom = math.min(top + 1, rows - 1);
-    for (var x = 0; x < w; x++) {
-      final u = (x / step - .5).clamp(0.0, cols - 1.0);
-      final left = u.floor(), right = math.min(left + 1, cols - 1);
-      final a = level[top * cols + left]!, b = level[top * cols + right]!;
-      final c = level[bottom * cols + left]!, d = level[bottom * cols + right]!;
-      final upper = a + (b - a) * (u - left), lower = c + (d - c) * (u - left);
-      final here = math.max(.6, upper + (lower - upper) * (v - top));
-      final i = (y * w + x) * 3;
-      for (var c = 0; c < 3; c++) {
-        final value = page.rgb[i + c] * 255 / (paper[c] * here * .985);
-        page.rgb[i + c] = value >= 255 ? 255 : value.round();
-      }
-    }
-  }
-  return true;
-}
-
-List<double?> _around(
-  List<double?> values,
-  int cols,
-  int rows, {
-  required bool onlyMissing,
-}) => [
-  for (var row = 0; row < rows; row++)
-    for (var col = 0; col < cols; col++)
-      if (onlyMissing && values[row * cols + col] != null)
-        values[row * cols + col]
-      else
-        () {
-          var sum = 0.0;
-          var count = 0;
-          for (var y = row - 1; y <= row + 1; y++) {
-            for (var x = col - 1; x <= col + 1; x++) {
-              if (y < 0 || y >= rows || x < 0 || x >= cols) continue;
-              final value = values[y * cols + x];
-              if (value == null) continue;
-              sum += value;
-              count++;
-            }
-          }
-          return count == 0 ? null : sum / count;
-        }(),
-];
 
 // ---------------------------------------------------------------------------
 // What lies outside the page
@@ -231,10 +44,10 @@ List<double?> _around(
 /// Whitens the table, folded corners and other grey patches that come in from
 /// the border, in place. A patch must run along the border and stay near it, so
 /// writing and lines that run into the page are kept.
-bool _clearBorderObjects(_Page page) {
-  final small = _Small(page);
+bool _clearBorderObjects(PageImage page) {
+  final small = SmallCopy(page);
   final w = small.width, h = small.height;
-  final soft = _boxMean(small.luma, w, h, 1);
+  final soft = boxMean(small.luma, w, h, 1);
   final reach = (w * .14).round();
   final near = (w * .012).ceil();
   final seen = Uint8List(w * h);
@@ -246,13 +59,17 @@ bool _clearBorderObjects(_Page page) {
     if (edge > near || seen[start] != 0 || soft[start] >= 243) continue;
     final patch = [start];
     seen[start] = 1;
-    var left = sx, right = sx, top = sy, bottom = sy;
+    var left = sx, right = sx, top = sy, bottom = sy, depth = 0;
     for (var n = 0; n < patch.length; n++) {
       final x = patch[n] % w, y = patch[n] ~/ w;
       left = math.min(left, x);
       right = math.max(right, x);
       top = math.min(top, y);
       bottom = math.max(bottom, y);
+      depth = math.max(
+        depth,
+        math.min(math.min(x, w - 1 - x), math.min(y, h - 1 - y)),
+      );
       for (var ny = math.max(0, y - 1); ny <= math.min(h - 1, y + 1); ny++) {
         for (var nx = math.max(0, x - 1); nx <= math.min(w - 1, x + 1); nx++) {
           final i = ny * w + nx;
@@ -264,11 +81,8 @@ bool _clearBorderObjects(_Page page) {
     }
     // Measured along the border, so that a word that ends at the border of a
     // tightly cropped page is not taken for the table.
-    final atSide =
-        (right < reach || left >= w - reach) && bottom - top >= w * .06;
-    final atEnd =
-        (bottom < reach || top >= h - reach) && right - left >= w * .15;
-    if (!atSide && !atEnd) continue;
+    final long = bottom - top >= w * .06 || right - left >= w * .15;
+    if (depth >= reach || !long) continue;
     found = true;
     for (final i in patch) {
       clear[i] = 255;
@@ -276,7 +90,7 @@ bool _clearBorderObjects(_Page page) {
   }
   found = _findPaperEdge(soft, w, h, clear) || found;
   if (!found) return false;
-  final spread = _boxMean(clear, w, h, 1);
+  final spread = boxMean(clear, w, h, 1);
   for (var y = 0; y < h * small.scale; y++) {
     for (var x = 0; x < w * small.scale; x++) {
       if (spread[y ~/ small.scale * w + x ~/ small.scale] == 0) continue;
@@ -356,8 +170,8 @@ bool _findPaperEdge(Uint8List soft, int w, int h, Uint8List clear) {
 typedef _Cut = ({double top, double bottom});
 
 /// Cuts off a strip of the neighbouring page on the left or right.
-_Page? _cropNeighbours(_Page page) {
-  final small = _Small(page);
+PageImage? _cropNeighbours(PageImage page) {
+  final small = SmallCopy(page);
   final left = _findCut(small, fromRight: false);
   final right = _findCut(small, fromRight: true);
   if (left == null && right == null) return null;
@@ -383,10 +197,10 @@ _Page? _cropNeighbours(_Page page) {
       (y * w + first) * 3,
     );
   }
-  return _Page(to - from, h, out);
+  return PageImage(to - from, h, out);
 }
 
-_Cut? _findCut(_Small small, {required bool fromRight}) {
+_Cut? _findCut(SmallCopy small, {required bool fromRight}) {
   final w = small.width, h = small.height;
   int luma(int inward, int y) =>
       small.luma[y * w + (fromRight ? w - 1 - inward : inward)];
@@ -490,13 +304,17 @@ _Cut? _findCut(_Small small, {required bool fromRight}) {
 class PageBend {
   const PageBend(this.values);
 
-  /// Tilt at top and bottom, then curve at top and bottom, then S-curve.
+  /// Tilt at top and bottom, then curve at top and bottom, then S-curve, then
+  /// the curl next to a book's fold on the left and on the right.
   final List<double> values;
 
   double offset(double x, double y) {
     final tilt = values[0] + (values[1] - values[0]) * y;
     final curve = values[2] + (values[3] - values[2]) * y;
-    return x * (tilt + x * (curve + x * values[4]));
+    final left = math.max(0.0, -x - .4), right = math.max(0.0, x - .4);
+    return x * (tilt + x * (curve + x * values[4])) +
+        values[5] * left * left +
+        values[6] * right * right;
   }
 
   double get largest {
@@ -546,8 +364,8 @@ PageBend? findBend(Uint8List luma, int width, int height) {
   }
 
   // A plain tilt first (up to about 9 degrees), then the finer shape.
-  final flatScore = score(const [0, 0, 0, 0, 0]);
-  var best = <double>[0, 0, 0, 0, 0];
+  final flatScore = score(const [0, 0, 0, 0, 0, 0, 0]);
+  var best = <double>[0, 0, 0, 0, 0, 0, 0];
   var bestScore = flatScore;
   void attempt(List<double> values) {
     final value = score(values);
@@ -559,15 +377,18 @@ PageBend? findBend(Uint8List luma, int width, int height) {
 
   for (var top = -20; top <= 20; top++) {
     for (var bottom = top - 8; bottom <= top + 8; bottom++) {
-      if (bottom.abs() <= 20) attempt([top * .004, bottom * .004, 0, 0, 0]);
+      if (bottom.abs() > 20) continue;
+      attempt([top * .004, bottom * .004, 0, 0, 0, 0, 0]);
     }
   }
-  const limits = [.09, .09, .04, .04, .04];
+  const limits = [.09, .09, .04, .04, .04, .12, .12];
+  // Curl reaches its full height only at the very side of the page.
+  const sizes = [1, 1, 1, 1, 1, 3, 3];
   for (final step in const [.004, .002, .001, .0005]) {
     for (var round = 0; round < 12; round++) {
       final before = bestScore;
       for (var i = 0; i < best.length; i++) {
-        for (final delta in [-step, step]) {
+        for (final delta in [-step * sizes[i], step * sizes[i]]) {
           final value = best[i] + delta;
           if (value.abs() <= limits[i]) attempt([...best]..[i] = value);
         }
@@ -600,7 +421,7 @@ _Ink _inkPoints(Uint8List luma, int width, int height) {
     }
   }
 
-  final around = _boxMean(small, w, h, 12);
+  final around = boxMean(small, w, h, 12);
   final xs = <double>[], ys = <double>[];
   final edgeX = (w * .05).round(), edgeY = (h * .02).round();
   for (var y = edgeY; y < h - edgeY; y++) {
@@ -625,33 +446,7 @@ _Ink _inkPoints(Uint8List luma, int width, int height) {
   return (x: outX, y: outY);
 }
 
-Uint8List _boxMean(Uint8List source, int w, int h, int radius) {
-  final sums = Uint32List((w + 1) * (h + 1));
-  for (var y = 0; y < h; y++) {
-    var row = 0;
-    for (var x = 0; x < w; x++) {
-      row += source[y * w + x];
-      sums[(y + 1) * (w + 1) + x + 1] = sums[y * (w + 1) + x + 1] + row;
-    }
-  }
-  final out = Uint8List(w * h);
-  for (var y = 0; y < h; y++) {
-    final top = math.max(0, y - radius), bottom = math.min(h, y + radius + 1);
-    for (var x = 0; x < w; x++) {
-      final left = math.max(0, x - radius);
-      final right = math.min(w, x + radius + 1);
-      final sum =
-          sums[bottom * (w + 1) + right] -
-          sums[top * (w + 1) + right] -
-          sums[bottom * (w + 1) + left] +
-          sums[top * (w + 1) + left];
-      out[y * w + x] = sum ~/ ((bottom - top) * (right - left));
-    }
-  }
-  return out;
-}
-
-_Page _straighten(_Page page, PageBend bend) {
+PageImage _straighten(PageImage page, PageBend bend) {
   final w = page.width, h = page.height;
   // Extra white rows, so that nothing is cut off at the top or bottom.
   final extra = (bend.largest * w).ceil();
@@ -673,7 +468,142 @@ _Page _straighten(_Page page, PageBend bend) {
       }
     }
   }
-  return _Page(w, outHeight, out);
+  return PageImage(w, outHeight, out);
+}
+
+/// How the sides of the text lean: pixels to the right for every pixel down.
+class PageLean {
+  const PageLean(this.from, this.to, this.left, this.right);
+
+  /// Where the text begins and ends, as parts of the page width.
+  final double from;
+  final double to;
+  final double left;
+  final double right;
+
+  double at(double x) => left + (right - left) * (x - from) / (to - from);
+}
+
+/// Finds out how the margins of the text lean on a page with level lines, or
+/// null when they are upright or not clear. A photo taken at an angle leaves
+/// them leaning, each to its own side when the camera was tipped up or down.
+PageLean? findLean(Uint8List luma, int width, int height) {
+  final scale = math.max(1, (width / 1000).round());
+  final w = width ~/ scale, h = height ~/ scale;
+  bool ink(int x, int y) => luma[y * scale * width + x * scale] < 150;
+
+  // Where each printed line begins and ends.
+  final starts = <(double, double)>[], ends = <(double, double)>[];
+  final edge = (w * .02).round();
+  var top = -1;
+  for (var y = 0; y <= h; y++) {
+    var count = 0;
+    if (y < h) {
+      for (var x = edge; x < w - edge; x++) {
+        if (ink(x, y)) count++;
+      }
+    }
+    if (count > w * .02) {
+      if (top < 0) top = y;
+      continue;
+    }
+    if (top >= 0 && y - top >= w * .006 && y - top <= w * .05) {
+      final rows = [for (var row = top; row < y; row++) row];
+      final filled = [
+        for (var x = edge; x < w - edge; x++)
+          if (rows.any((row) => ink(x, row))) x,
+      ];
+      // Bullets and numbers stand apart from the text; so do margin notes.
+      final gap = w * .03;
+      var from = 0, to = 0, bestFrom = 0, bestTo = 0;
+      for (var i = 1; i <= filled.length; i++) {
+        if (i < filled.length && filled[i] - filled[i - 1] <= gap) {
+          to = i;
+          continue;
+        }
+        if (filled[to] - filled[from] > filled[bestTo] - filled[bestFrom]) {
+          bestFrom = from;
+          bestTo = to;
+        }
+        from = to = i;
+      }
+      if (filled[bestTo] - filled[bestFrom] > w * .3) {
+        final middle = (top + y) / 2;
+        starts.add((filled[bestFrom].toDouble(), middle));
+        ends.add((filled[bestTo].toDouble(), middle));
+      }
+    }
+    top = -1;
+  }
+  if (starts.length < 8) return null;
+  // Lines at one height only say nothing about the whole page.
+  if (starts.last.$2 - starts.first.$2 < h * .35) return null;
+
+  final left = _margin(starts, w), right = _margin(ends, w);
+  if (left == null) return null;
+  final to = right?.$1 ?? w * .95;
+  if (to - left.$1 < w * .3) return null;
+  final leanRight = right?.$2 ?? left.$2;
+  if (left.$2.abs() < .004 && leanRight.abs() < .004) return null;
+  return PageLean(left.$1 / w, to / w, left.$2, leanRight);
+}
+
+/// The straight line that most of [points] are on: its place in the middle of
+/// the page and its lean. Indented lines may stand beside it.
+(double, double)? _margin(List<(double, double)> points, int w) {
+  final middle = (points.first.$2 + points.last.$2) / 2;
+  var best = 0.0, place = 0.0, lean = 0.0;
+  var most = 0;
+  for (var step = -45; step <= 45; step++) {
+    final slope = step * .002;
+    for (final (x, y) in points) {
+      final here = x - slope * (y - middle);
+      var score = 0.0;
+      var count = 0;
+      for (final (otherX, otherY) in points) {
+        final off = (otherX - slope * (otherY - middle) - here).abs();
+        if (off > w * .005) continue;
+        score += 1 - off / (w * .005);
+        count++;
+      }
+      // Of equally good ones, the most upright.
+      if (score > best + .01 ||
+          (score > best - .01 && slope.abs() < lean.abs())) {
+        best = score;
+        place = here;
+        lean = slope;
+        most = count;
+      }
+    }
+  }
+  return most >= 7 && most >= points.length * .4 ? (place, lean) : null;
+}
+
+/// Sets leaning margins upright.
+PageImage _upright(PageImage page, PageLean lean) {
+  final w = page.width, h = page.height;
+  final middle = h / 2;
+  // Extra white at the sides, so that nothing is cut off.
+  final extra = (math.max(lean.at(0).abs(), lean.at(1).abs()) * middle).ceil();
+  final outWidth = w + 2 * extra;
+  final out = Uint8List(outWidth * h * 3)..fillRange(0, outWidth * h * 3, 255);
+  for (var y = 0; y < h; y++) {
+    final down = y - middle;
+    for (var x = 0; x < outWidth; x++) {
+      // The place in the photo moves with the lean at that same place.
+      final flat = (x - extra) / w;
+      final from = x - extra + lean.at(flat + lean.at(flat) * down / w) * down;
+      final low = from.floor();
+      if (low < 0 || low + 1 >= w) continue;
+      final part = from - low;
+      final a = (y * w + low) * 3, o = (y * outWidth + x) * 3;
+      for (var c = 0; c < 3; c++) {
+        out[o + c] = (page.rgb[a + c] * (1 - part) + page.rgb[a + 3 + c] * part)
+            .round();
+      }
+    }
+  }
+  return PageImage(outWidth, h, out);
 }
 
 // ---------------------------------------------------------------------------
@@ -686,7 +616,7 @@ _Page _straighten(_Page page, PageBend bend) {
 /// A strip only counts as shadow when it is grainy (grey mixed with white,
 /// unlike a photo or coloured paper), wider than a ruled line, and runs a long
 /// way down the page. Dark strokes in it, and what surrounds them, are kept.
-bool _cleanEdges(_Page page) {
+bool _cleanEdges(PageImage page) {
   final w = page.width, h = page.height;
   final luma = page.luma();
   Uint8List share(bool Function(int value) test, int radius) {
@@ -694,13 +624,13 @@ bool _cleanEdges(_Page page) {
     for (var i = 0; i < marks.length; i++) {
       if (test(luma[i])) marks[i] = 255;
     }
-    return _boxMean(marks, w, h, radius);
+    return boxMean(marks, w, h, radius);
   }
 
   final window = math.max(4, w ~/ 78);
   final grey = share((value) => value < 248, window);
   final white = share((value) => value >= 250, window);
-  final soft = _boxMean(luma, w, h, math.max(1, w ~/ 700));
+  final soft = boxMean(luma, w, h, math.max(1, w ~/ 700));
 
   final band = (w * .12).round();
   final shortest = (h * .08).round();
@@ -727,8 +657,8 @@ bool _cleanEdges(_Page page) {
   for (var i = 0; i < ink.length; i++) {
     if (luma[i] < 100 || soft[i] < 125) ink[i] = 255;
   }
-  final nearInk = _boxMean(ink, w, h, math.max(3, w ~/ 170));
-  final strength = _boxMean(shadow, w, h, window ~/ 2);
+  final nearInk = boxMean(ink, w, h, math.max(3, w ~/ 170));
+  final strength = boxMean(shadow, w, h, window ~/ 2);
   for (var y = 0; y < h; y++) {
     for (var x = 0; x < w; x++) {
       if (x == band + window) x = w - band - window;

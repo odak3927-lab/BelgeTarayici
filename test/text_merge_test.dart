@@ -214,4 +214,12 @@ void main() {
       '24.08.2010 www.unicef.org.tr sayfa 13',
     );
   });
+
+  test('drops what pencil lines are read as', () {
+    expect(merge('_ çocuk_ \\kendi | genç', const []), 'çocuk kendi genç');
+    expect(
+      merge('Ad: ____ www.a.gov.tr/a_b', const []),
+      'Ad: ____ www.a.gov.tr/a_b',
+    );
+  });
 }

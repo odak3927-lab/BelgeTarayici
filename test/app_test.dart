@@ -429,4 +429,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.documents, isEmpty);
   });
+
+  testWidgets('deletes several chosen documents at once', (tester) async {
+    for (final name in ['bir', 'iki', 'üç']) {
+      final added = await store.add(pdfPath: '/a.pdf', pagePaths: ['/1.jpg']);
+      await store.rename(added, name);
+    }
+    await start(tester, twoPages);
+    await tester.tap(find.text('Seç'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Checkbox), findsNWidgets(3));
+    await tester.tap(find.byType(Checkbox).at(0));
+    await tester.tap(find.text('üç'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 belge seçildi'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Seçilenleri sil'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Vazgeç'));
+    await tester.pumpAndSettle();
+    expect(store.documents, hasLength(3));
+    await tester.tap(find.byTooltip('Seçilenleri sil'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Sil'));
+    await tester.pumpAndSettle();
+    expect(store.documents.single.name, 'iki');
+    expect(find.byType(Checkbox), findsNothing);
+
+    // The back button only ends choosing.
+    await tester.longPress(find.text('iki'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 belge seçildi'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Belgelerim'), findsOneWidget);
+    expect(store.documents, hasLength(1));
+  });
 }

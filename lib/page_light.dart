@@ -1,0 +1,534 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'page_image.dart';
+
+/// How the light falls on a photographed sheet of paper, and what on it is a
+/// picture instead of writing.
+///
+/// Paper is followed from one pixel to the next: shade comes and goes slowly,
+/// while a picture starts with a jump. So a shadow over the page is evened out
+/// and a picture is not mistaken for dark paper.
+class PaperLight {
+  PaperLight._(this._small, this._level, this._picture);
+
+  /// Whether the paper was white from the start.
+  late final bool isWhite = _level.every((channel) {
+    var grey = 0;
+    for (final value in channel) {
+      if (value < 243) grey++;
+    }
+    return grey < channel.length * .1;
+  });
+
+  /// The writing is measured in squares of so many small pixels.
+  static const _cell = 20;
+
+  final SmallCopy _small;
+
+  /// The colour that blank paper has at every small pixel, 0 to 255.
+  final List<Float32List> _level;
+
+  /// 1 where a picture is printed.
+  final Uint8List _picture;
+
+  /// Returns null when this is not a sheet of paper. A document has a light,
+  /// colourless margin all around. A photo or a full-colour cover does not.
+  static PaperLight? find(PageImage page) {
+    final small = SmallCopy(page);
+    final w = small.width, h = small.height, size = w * h;
+    // Without the writing, which is thinner than twice this reach.
+    final reach = math.max(3, (w * .011).round());
+    final ground = [
+      for (var c = 0; c < 3; c++)
+        _furthest(
+          _furthest(_channel(small.rgb, c), w, h, reach, lightest: true),
+          w,
+          h,
+          reach,
+          lightest: false,
+        ),
+    ];
+    final light = Uint8List(size);
+    for (var i = 0; i < size; i++) {
+      light[i] =
+          (ground[0][i] * 77 + ground[1][i] * 150 + ground[2][i] * 29) >> 8;
+    }
+
+    // The usual paper: bright, compared with the rest, and without much colour.
+    double redness(int i) => ground[0][i] / math.max(1, light[i]);
+    double blueness(int i) => ground[2][i] / math.max(1, light[i]);
+    final values = <int>[
+      for (var i = 0; i < size; i += 3)
+        if (light[i] > 60 &&
+            (redness(i) - blueness(i)).abs() < .32 &&
+            redness(i) < 1.25)
+          light[i],
+    ]..sort();
+    if (values.length < size / 3 * .4) return null;
+    final usual = values[(values.length * .7).floor()];
+    if (usual < 90) return null;
+    final reds = <double>[], blues = <double>[];
+    for (var i = 0; i < size; i += 3) {
+      if ((light[i] / usual - 1).abs() > .06) continue;
+      reds.add(redness(i));
+      blues.add(blueness(i));
+    }
+    final red = (reds..sort())[reds.length ~/ 2];
+    final blue = (blues..sort())[blues.length ~/ 2];
+    if ((red - blue).abs() > .32) return null;
+    bool colourless(int i, double limit) =>
+        (redness(i) - red).abs() < limit && (blueness(i) - blue).abs() < limit;
+
+    bool smooth(int a, int b) =>
+        (light[a] - light[b]).abs() <
+        math.max(3, .045 * math.max(light[a], light[b]));
+    final paper = Uint8List(size);
+    final queue = <int>[];
+    for (var i = 0; i < size; i++) {
+      if ((light[i] / usual - 1).abs() < .06 && colourless(i, .025)) {
+        paper[i] = 1;
+        queue.add(i);
+      }
+    }
+    void follow() {
+      while (queue.isNotEmpty) {
+        final i = queue.removeLast();
+        final x = i % w;
+        for (final next in [
+          if (x > 0) i - 1,
+          if (x < w - 1) i + 1,
+          if (i >= w) i - w,
+          if (i < size - w) i + w,
+        ]) {
+          if (paper[next] != 0 ||
+              light[next] < usual * .3 ||
+              !smooth(i, next) ||
+              !colourless(next, .035)) {
+            continue;
+          }
+          paper[next] = 1;
+          queue.add(next);
+        }
+      }
+    }
+
+    follow();
+    _dropIslands(paper, w, h);
+    final picture = _pictures(paper, light, w, h, usual, colourless);
+
+    // A picture without a paper margin is no document.
+    final outer = (w * .03).round(), inner = (w * .09).round();
+    var margin = 0, lightMargin = 0, found = 0;
+    for (var i = 0; i < size; i++) {
+      final isPaper = paper[i] != 0 && light[i] > usual * .45;
+      if (isPaper) found++;
+      final x = i % w, y = i ~/ w;
+      final edge = math.min(math.min(x, w - 1 - x), math.min(y, h - 1 - y));
+      if (edge < outer || edge >= inner) continue;
+      margin++;
+      if (isPaper) lightMargin++;
+    }
+    if (lightMargin < margin * .8 || found < size * .4) return null;
+
+    final result = PaperLight._(small, [
+      for (final channel in ground)
+        _spread(boxMean(channel, w, h, 1), paper, w, h),
+    ], picture);
+    // Something grey without any writing, or that is mostly dark, is a photo.
+    var dim = 0;
+    for (var i = 0; i < size; i++) {
+      if (paper[i] != 0 && light[i] < usual * .6) dim++;
+    }
+    if (dim > found * .25) return null;
+    final written = result._strokes(page).where((value) => value != null);
+    return result.isWhite || written.length >= 3 ? result : null;
+  }
+
+  /// Makes the paper white, in place, and faint print darker. Pictures only get
+  /// even light. Returns whether anything had to change.
+  bool clean(PageImage page) {
+    final w = _small.width, h = _small.height, scale = _small.scale;
+    const cell = _cell;
+    final cols = (w / cell).ceil(), rows = (h / cell).ceil();
+    final dark = _everywhere(_strokes(page), cols, rows);
+    if (isWhite && dark.every((value) => value < .4)) return false;
+
+    // What becomes black, in parts of the paper's brightness.
+    const white = .94, wanted = .16;
+    final black = [
+      for (final value in dark)
+        ((value - wanted * white) / (1 - wanted)).clamp(0.0, .55),
+    ];
+    final soft = boxMean(
+      Uint8List.fromList([for (final value in _picture) value * 255]),
+      w,
+      h,
+      1,
+    );
+    final columns = [for (var x = 0; x < page.width; x++) _Mix(x, scale, w)];
+    final cells = [
+      for (var x = 0; x < page.width; x++) _Mix(x, scale * cell, cols),
+    ];
+    for (var y = 0; y < page.height; y++) {
+      final row = _Mix(y, scale, h), cellRow = _Mix(y, scale * cell, rows);
+      final top = row.low * w, bottom = row.high * w;
+      final cellTop = cellRow.low * cols, cellBottom = cellRow.high * cols;
+      var i = y * page.width * 3;
+      for (var x = 0; x < page.width; x++) {
+        final at = columns[x], c = cells[x];
+        final from = cellRow.of(
+          c.of(black[cellTop + c.low], black[cellTop + c.high]),
+          c.of(black[cellBottom + c.low], black[cellBottom + c.high]),
+        );
+        final part =
+            row.of(
+              at.of(soft[top + at.low], soft[top + at.high]),
+              at.of(soft[bottom + at.low], soft[bottom + at.high]),
+            ) /
+            255;
+        for (final channel in _level) {
+          final level = row.of(
+            at.of(channel[top + at.low], channel[top + at.high]),
+            at.of(channel[bottom + at.low], channel[bottom + at.high]),
+          );
+          final value = page.rgb[i] / math.max(20, level);
+          final print = (value - from) / (white - from);
+          final result = (print + (value - print) * part) * 255;
+          page.rgb[i++] = result <= 0
+              ? 0
+              : result >= 255
+              ? 255
+              : result.round();
+        }
+      }
+    }
+    _removeGrain(page);
+    return true;
+  }
+
+  /// Grain of a dark photo is not writing: single grey dots on white paper.
+  void _removeGrain(PageImage page) {
+    final w = page.width, scale = _small.scale;
+    final light = page.luma();
+    final around = boxMean(light, w, page.height, math.max(1, w ~/ 900));
+    for (var i = 0; i < light.length; i++) {
+      if (light[i] == 255 || light[i] < 110 || around[i] < 231) continue;
+      final x = math.min(i % w ~/ scale, _small.width - 1);
+      final y = math.min(i ~/ w ~/ scale, _small.height - 1);
+      if (_picture[y * _small.width + x] != 0) continue;
+      final part = math.min(1, (around[i] - 231) / 12);
+      for (var c = i * 3; c < i * 3 + 3; c++) {
+        page.rgb[c] += ((255 - page.rgb[c]) * part).round();
+      }
+    }
+  }
+
+  /// How dark the strokes of the writing are in each cell, from 0 (black) to 1
+  /// (as light as the paper). Null where there is no writing.
+  List<double?> _strokes(PageImage page) {
+    const cell = _cell;
+    final w = _small.width, scale = _small.scale;
+    final cols = (w / cell).ceil(), rows = (_small.height / cell).ceil();
+    final counts = Int32List(cols * rows * 100);
+    final totals = Int32List(cols * rows);
+    for (var y = 0; y < _small.height * scale; y += 2) {
+      final row = y ~/ scale;
+      for (var x = 0; x < w * scale; x += 2) {
+        final i = row * w + x ~/ scale;
+        if (_picture[i] != 0) continue;
+        final value =
+            page.rgb[(y * page.width + x) * 3 + 1] / math.max(20, _level[1][i]);
+        final at = row ~/ cell * cols + x ~/ scale ~/ cell;
+        totals[at]++;
+        if (value < .8) counts[at * 100 + (value * 100).floor()]++;
+      }
+    }
+    return [
+      for (var at = 0; at < totals.length; at++)
+        () {
+          final bins = Int32List.sublistView(counts, at * 100, at * 100 + 100);
+          final dark = bins.fold(0, (sum, count) => sum + count);
+          if (dark < math.max(30, totals[at] * .015)) return null;
+          var left = dark * .25;
+          for (var bin = 0; bin < 100; bin++) {
+            left -= bins[bin];
+            if (left <= 0) return bin / 100;
+          }
+        }(),
+    ];
+  }
+
+  static List<double> _everywhere(List<double?> found, int cols, int rows) {
+    if (found.every((value) => value == null)) {
+      return List.filled(found.length, .2);
+    }
+    while (found.contains(null)) {
+      found = _around(found, cols, rows, onlyMissing: true);
+    }
+    return _around(found, cols, rows, onlyMissing: false).cast<double>();
+  }
+}
+
+/// Removes from [paper] what the paper around does not reach, such as a light
+/// sky within a picture.
+void _dropIslands(Uint8List paper, int w, int h) {
+  final near = (w * .08).round();
+  final seen = Uint8List(w * h);
+  for (var start = 0; start < seen.length; start++) {
+    if (paper[start] == 0 || seen[start] != 0) continue;
+    final patch = [start];
+    seen[start] = 1;
+    var outside = false;
+    for (var n = 0; n < patch.length; n++) {
+      final i = patch[n], x = i % w, y = i ~/ w;
+      if (math.min(math.min(x, w - 1 - x), math.min(y, h - 1 - y)) < near) {
+        outside = true;
+      }
+      for (final next in [
+        if (x > 0) i - 1,
+        if (x < w - 1) i + 1,
+        if (y > 0) i - w,
+        if (y < h - 1) i + w,
+      ]) {
+        if (paper[next] == 0 || seen[next] != 0) continue;
+        seen[next] = 1;
+        patch.add(next);
+      }
+    }
+    if (outside || patch.length > paper.length * .12) continue;
+    for (final i in patch) {
+      paper[i] = 0;
+    }
+  }
+}
+
+/// Marks the pictures among everything that is not [paper]. Shaded paper with a
+/// sharp edge, such as under the shadow of a phone, is added to [paper].
+Uint8List _pictures(
+  Uint8List paper,
+  Uint8List light,
+  int w,
+  int h,
+  int usual,
+  bool Function(int i, double limit) colourless,
+) {
+  final picture = Uint8List(w * h);
+  final boxes = <(int, int, int, int)>[];
+  final seen = Uint8List(w * h);
+  for (var start = 0; start < seen.length; start++) {
+    if (paper[start] != 0 || seen[start] != 0) continue;
+    final patch = [start];
+    seen[start] = 1;
+    var left = w, right = 0, top = h, bottom = 0, plain = 0;
+    for (var n = 0; n < patch.length; n++) {
+      final i = patch[n], x = i % w, y = i ~/ w;
+      left = math.min(left, x);
+      right = math.max(right, x);
+      top = math.min(top, y);
+      bottom = math.max(bottom, y);
+      if (colourless(i, .07)) plain++;
+      for (final next in [
+        if (x > 0) i - 1,
+        if (x < w - 1) i + 1,
+        if (y > 0) i - w,
+        if (y < h - 1) i + w,
+      ]) {
+        if (paper[next] != 0 || seen[next] != 0) continue;
+        seen[next] = 1;
+        patch.add(next);
+      }
+    }
+    if (right - left < w * .05 || bottom - top < w * .05) continue;
+    if (patch.length < w * w * .004) continue;
+    final atBorder = left <= 1 || right >= w - 2 || top <= 1 || bottom >= h - 2;
+    if (atBorder && plain > patch.length * .9) {
+      final levels = [for (final i in patch) light[i]]..sort();
+      final low = levels[levels.length ~/ 10];
+      final high = levels[levels.length * 9 ~/ 10];
+      if (low > usual * .35 && high < low * 1.6) {
+        for (final i in patch) {
+          paper[i] = 1;
+        }
+        continue;
+      }
+    }
+    for (final i in patch) {
+      picture[i] = 1;
+    }
+    if (!atBorder) boxes.add((left, top, right, bottom));
+  }
+
+  // Light parts of a picture, such as the sky, may look like paper and split
+  // it. Pictures are rectangular, so everything within the box belongs to it.
+  for (var i = 0; i < boxes.length; i++) {
+    for (var j = 0; j < boxes.length; j++) {
+      final (aLeft, aTop, aRight, aBottom) = boxes[i];
+      final (bLeft, bTop, bRight, bBottom) = boxes[j];
+      if (i == j ||
+          aRight < bLeft ||
+          bRight < aLeft ||
+          aBottom < bTop ||
+          bBottom < aTop) {
+        continue;
+      }
+      boxes[i] = (
+        math.min(aLeft, bLeft),
+        math.min(aTop, bTop),
+        math.max(aRight, bRight),
+        math.max(aBottom, bBottom),
+      );
+      boxes.removeAt(j);
+      i = -1;
+      break;
+    }
+  }
+  for (final (left, top, right, bottom) in boxes) {
+    var filled = 0;
+    for (var y = top; y <= bottom; y++) {
+      for (var x = left; x <= right; x++) {
+        filled += picture[y * w + x];
+      }
+    }
+    if (filled < (right - left) * (bottom - top) * .4) continue;
+    for (var y = top; y <= bottom; y++) {
+      picture.fillRange(y * w + left, y * w + right + 1, 1);
+      paper.fillRange(y * w + left, y * w + right + 1, 0);
+    }
+  }
+  return picture;
+}
+
+/// Where a pixel lies between the centres of two larger ones.
+class _Mix {
+  factory _Mix(int pixel, int size, int count) {
+    final at = ((pixel + .5) / size - .5).clamp(0.0, count - 1.0);
+    final low = at.floor();
+    return _Mix._(low, math.min(low + 1, count - 1), at - low);
+  }
+
+  _Mix._(this.low, this.high, this.part);
+
+  final int low;
+  final int high;
+  final double part;
+
+  double of(num a, num b) => a + (b - a) * part;
+}
+
+Uint8List _channel(Uint8List rgb, int channel) {
+  final out = Uint8List(rgb.length ~/ 3);
+  for (var i = 0; i < out.length; i++) {
+    out[i] = rgb[i * 3 + channel];
+  }
+  return out;
+}
+
+/// The lightest or darkest value of the square around every pixel.
+Uint8List _furthest(
+  Uint8List source,
+  int w,
+  int h,
+  int reach, {
+  required bool lightest,
+}) {
+  Uint8List along(Uint8List from, int step, int lines, int next, int length) {
+    final out = Uint8List(from.length);
+    for (var line = 0; line < lines; line++) {
+      for (var n = 0; n < length; n++) {
+        final last = math.min(length - 1, n + reach);
+        var value = from[line * next + n * step];
+        for (var m = math.max(0, n - reach); m <= last; m++) {
+          final other = from[line * next + m * step];
+          if (lightest ? other > value : other < value) value = other;
+        }
+        out[line * next + n * step] = value;
+      }
+    }
+    return out;
+  }
+
+  return along(along(source, 1, h, w, w), w, w, 1, h);
+}
+
+/// Smooths [values] over the paper and carries them on below everything else.
+Float32List _spread(Uint8List values, Uint8List paper, int w, int h) {
+  final value = Float32List(w * h), weight = Float32List(w * h);
+  for (var i = 0; i < value.length; i++) {
+    if (paper[i] == 0) continue;
+    value[i] = values[i].toDouble();
+    weight[i] = 1;
+  }
+  return _filled(value, weight, w, h);
+}
+
+/// Fills gaps from ever coarser copies. [value] is already multiplied by
+/// [weight].
+Float32List _filled(Float32List value, Float32List weight, int w, int h) {
+  final out = Float32List(w * h);
+  if (w == 1 && h == 1) {
+    out[0] = weight[0] == 0 ? 255 : value[0] / weight[0];
+    return out;
+  }
+  Float32List? coarse;
+  final cw = (w + 1) ~/ 2, ch = (h + 1) ~/ 2;
+  if (weight.any((value) => value < 1)) {
+    final sums = Float32List(cw * ch), weights = Float32List(cw * ch);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        sums[y ~/ 2 * cw + x ~/ 2] += value[y * w + x] / 4;
+        weights[y ~/ 2 * cw + x ~/ 2] += weight[y * w + x] / 4;
+      }
+    }
+    coarse = _filled(sums, weights, cw, ch);
+  }
+  for (var y = 0; y < h; y++) {
+    final row = _Mix(y, 2, ch);
+    for (var x = 0; x < w; x++) {
+      final i = y * w + x;
+      out[i] = value[i];
+      if (coarse == null || weight[i] >= 1) continue;
+      final at = _Mix(x, 2, cw);
+      out[i] +=
+          (1 - weight[i]) *
+          row.of(
+            at.of(
+              coarse[row.low * cw + at.low],
+              coarse[row.low * cw + at.high],
+            ),
+            at.of(
+              coarse[row.high * cw + at.low],
+              coarse[row.high * cw + at.high],
+            ),
+          );
+    }
+  }
+  return out;
+}
+
+List<double?> _around(
+  List<double?> values,
+  int cols,
+  int rows, {
+  required bool onlyMissing,
+}) => [
+  for (var row = 0; row < rows; row++)
+    for (var col = 0; col < cols; col++)
+      if (onlyMissing && values[row * cols + col] != null)
+        values[row * cols + col]
+      else
+        () {
+          var sum = 0.0;
+          var count = 0;
+          for (var y = row - 1; y <= row + 1; y++) {
+            for (var x = col - 1; x <= col + 1; x++) {
+              if (y < 0 || y >= rows || x < 0 || x >= cols) continue;
+              final value = values[y * cols + x];
+              if (value == null) continue;
+              sum += value;
+              count++;
+            }
+          }
+          return count == 0 ? null : sum / count;
+        }(),
+];

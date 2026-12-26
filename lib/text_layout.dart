@@ -110,10 +110,16 @@ String _paragraphs(List<OcrLine> lines) {
     final before = lines[i - 1], line = lines[i];
     // A printed line that reaches the right margin goes on in the next one,
     // unless there is a clear gap or the next line is indented.
-    final goesOn =
-        right - before.right < width * .06 &&
+    final close =
         line.top - before.bottom < before.height * 1.2 &&
         line.left - before.left < before.height * 1.2;
+    // Where the page curls, the margin is not straight. There a long line
+    // still goes on when the next one starts in the middle of a sentence.
+    final midSentence =
+        before.right - before.left > width * .6 &&
+        !_ended.hasMatch(before.text) &&
+        _lowercase.hasMatch(line.text);
+    final goesOn = close && (right - before.right < width * .06 || midSentence);
     if (!goesOn) {
       out.write('\n${line.text}');
     } else if (_hyphenated.hasMatch(before.text) &&
@@ -130,5 +136,6 @@ String _paragraphs(List<OcrLine> lines) {
   return out.toString();
 }
 
+final _ended = RegExp(r'[.:;!?…]["”’)]*$');
 final _hyphenated = RegExp(r'\p{L}[-\u00AD\u2010]$', unicode: true);
 final _lowercase = RegExp(r'^\p{Ll}', unicode: true);

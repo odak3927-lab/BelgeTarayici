@@ -53,20 +53,20 @@ Future<Uint8List> _pdfOf(List<Uint8List> pages) {
 /// have in reality, so that a print looks like a photocopy. The colours stay
 /// as they were scanned.
 Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
-  // Dense enough to read the small print of a card on the screen.
-  const width = 210.0, height = 297.0, dotsPerMm = 450 / 25.4;
+  // As dense as fits in 4096 pixels, the most that a phone can show at once.
+  // The PDF holds the sides themselves, which are denser.
+  const width = 210.0, height = 297.0, dotsPerMm = 350 / 25.4;
   const gap = 10.0;
-  final images = <img.Image>[];
-  for (final path in paths) {
-    final scan = await File(path).readAsBytes();
-    final image = img.decodeJpg(scan)!;
-    final straight = straightenCard(image);
-    images.add(straight ?? image);
-  }
+  // The sides are worked on at the same time, each on its own processor core.
+  final images = await Future.wait([
+    for (final path in paths) Isolate.run(() => _readSide(path)),
+  ]);
   matchBrightness(images);
   livenColors(images);
-  images.forEach(sharpenCard);
-  final sides = [for (final side in images) img.encodeJpg(side, quality: 95)];
+  final finished = await Future.wait([
+    for (final image in images) _finishSide(image, dotsPerMm),
+  ]);
+  final sides = [for (final side in finished) side.jpeg];
   final sizes = [
     for (final image in images) cardSize(image.width, image.height),
   ];
@@ -84,25 +84,8 @@ Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
 
   final page = img.Image(width: dots(width), height: dots(height))
     ..clear(img.ColorRgb8(255, 255, 255));
-  for (final (i, image) in images.indexed) {
-    final target = dots(sizes[i].width);
-    final card = img.copyResize(
-      image,
-      width: target,
-      height: dots(sizes[i].height),
-      interpolation: image.width > target
-          ? img.Interpolation.average
-          : img.Interpolation.cubic,
-    );
-    if (looksLikeCard(image.width, image.height)) {
-      _whitenCorners(card, dots(_cornerRadius));
-    }
-    img.compositeImage(
-      page,
-      card,
-      dstX: dots(places[i].left),
-      dstY: dots(places[i].top),
-    );
+  for (final (i, side) in finished.indexed) {
+    _paste(page, side.print, dots(places[i].left), dots(places[i].top));
   }
 
   double radius(int i) => looksLikeCard(images[i].width, images[i].height)
@@ -136,6 +119,46 @@ Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
     );
   return (pages: [img.encodeJpg(page, quality: 92)], pdf: await pdf.save());
 });
+
+Future<img.Image> _readSide(String path) async {
+  final scan = img.decodeJpg(await File(path).readAsBytes())!;
+  final side = straightenCard(scan) ?? scan;
+  evenLight(side);
+  return side;
+}
+
+/// The sharpened side for the PDF, and a copy in the size of the page image.
+Future<({Uint8List jpeg, img.Image print})> _finishSide(
+  img.Image side,
+  double dotsPerMm,
+) => Isolate.run(() {
+  sharpenCard(side);
+  final size = cardSize(side.width, side.height);
+  final target = (size.width * dotsPerMm).round();
+  final print = img.copyResize(
+    side,
+    width: target,
+    height: (size.height * dotsPerMm).round(),
+    interpolation: side.width > target
+        ? img.Interpolation.average
+        : img.Interpolation.cubic,
+  );
+  if (looksLikeCard(side.width, side.height)) {
+    _whitenCorners(print, (_cornerRadius * dotsPerMm).round());
+  }
+  return (jpeg: img.encodeJpg(side, quality: 95), print: print);
+});
+
+/// Copies [image] onto [page] row by row, much faster than blending it in.
+void _paste(img.Image page, img.Image image, int left, int top) {
+  final to = page.getBytes(order: img.ChannelOrder.rgb);
+  final from = image.getBytes(order: img.ChannelOrder.rgb);
+  final row = image.width * 3;
+  for (var y = 0; y < image.height; y++) {
+    final start = ((top + y) * page.width + left) * 3;
+    to.setRange(start, start + row, from, y * row);
+  }
+}
 
 /// Cards have round corners of 3.18 mm, and the table shows behind them.
 const _cornerRadius = 3.18;

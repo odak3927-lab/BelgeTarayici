@@ -184,4 +184,32 @@ void main() {
     expect(shots, isNull);
     expect(camera.closed, isTrue);
   });
+
+  testWidgets('a picture without the card does not start the wait anew', (
+    tester,
+  ) async {
+    await open(tester);
+    final clock = Stopwatch()..start();
+    for (var i = 0; camera.photos == 0 && i < 100; i++) {
+      camera.seen.add(i % 4 == 3 ? table : card);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 40)),
+      );
+      await tester.pump();
+    }
+    expect(camera.photos, 1);
+    expect(clock.elapsedMilliseconds, lessThan(1500));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('says when a lamp shines on the card', (tester) async {
+    final bytes = Uint8List.fromList(card.bytes);
+    for (var y = 260; y < 380; y++) {
+      bytes.fillRange(y * 480 + 150, y * 480 + 300, 255);
+    }
+    await open(tester);
+    await show(tester, GreyImage(bytes, 480, 640));
+    expect(find.textContaining('Işık karta vuruyor'), findsOneWidget);
+    expect(camera.photos, 0);
+  });
 }

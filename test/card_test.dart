@@ -48,14 +48,14 @@ void main() {
     final page = img.decodeJpg(
       await File(card.pagePaths.single).readAsBytes(),
     )!;
-    expect([page.width, page.height], [3720, 5262]);
+    expect([page.width, page.height], [2894, 4093]);
     List<int> column(bool Function(img.Pixel) test) => [
       for (var y = 0; y < page.height; y++)
         if (test(page.getPixel(page.width ~/ 2, y))) y,
     ];
     final front = column((pixel) => pixel.r > 150 && pixel.g < 100);
     final back = column((pixel) => pixel.b > 150 && pixel.g < 100);
-    const dotsPerMm = 450 / 25.4;
+    const dotsPerMm = 350 / 25.4;
     expect(front.length / dotsPerMm, closeTo(54, .3));
     expect((back.first - front.last) / dotsPerMm, closeTo(10, .3));
     // Across the front: 85.6 mm.

@@ -57,4 +57,18 @@ void main() {
     expect(layoutText([]), '');
     expect(layoutText([line(' ', 0, 0, 10)]), '');
   });
+
+  test('joins a sentence where a curled page moves the margin', () {
+    expect(
+      layoutText([
+        line('Resmin altındaki geniş yazı', 0, 0, 500),
+        line('Komite, belirli konularda', 0, 60, 430),
+        line('araştırma isteyebilir.', 0, 90, 400),
+        line('elma', 0, 120, 60),
+        line('armut', 0, 150, 70),
+      ]),
+      'Resmin altındaki geniş yazı\nKomite, belirli konularda araştırma '
+      'isteyebilir.\nelma\narmut',
+    );
+  });
 }

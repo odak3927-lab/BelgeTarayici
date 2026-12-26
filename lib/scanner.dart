@@ -34,9 +34,10 @@ Future<ScanResult?> _scan(ScanKind kind) async {
     options: DocumentScannerOptions(
       documentFormats: {if (!card) DocumentFormat.pdf, DocumentFormat.jpeg},
       pageLimit: card ? 1 : 100,
-      // Without the automatic image enhancement, which can turn one side of a
-      // card almost white and leave the other one colourful.
-      mode: card ? ScannerMode.base : ScannerMode.full,
+      // Without the automatic image enhancement: it breaks up faint print,
+      // makes pictures blotchy, and can turn one side of a card almost white.
+      // The app evens out the light by itself.
+      mode: ScannerMode.base,
       isGalleryImport: true,
     ),
   );

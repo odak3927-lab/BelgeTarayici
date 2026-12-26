@@ -225,4 +225,51 @@ void main() {
     expect(mean(fixed, 760, 780), greaterThan(235));
     expect(mean(fixed, 640, 715), closeTo(mean(page, 640, 715), 2));
   });
+
+  test('evens out a sharp shadow and keeps a picture as it is', () {
+    final page = _text();
+    for (final pixel in page) {
+      if (pixel.x >= 250 && pixel.x < 550 && pixel.y >= 400 && pixel.y < 620) {
+        // Light at the top, like a sky.
+        final light = pixel.y < 480 ? 205 : 90;
+        pixel.setRgb(light, light, light - 60);
+      }
+      final shade = pixel.x + (_height - pixel.y) < 420 ? .6 : .85;
+      pixel.setRgb(pixel.r * shade, pixel.g * shade, pixel.b * shade * .95);
+    }
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    expect(fixed.getPixel(30, 1060).luminance, greaterThan(245));
+    expect(fixed.getPixel(700, 60).luminance, greaterThan(245));
+    final sky = fixed.getPixel(400, 440), ground = fixed.getPixel(400, 560);
+    expect(sky.r, closeTo(205, 14));
+    expect(sky.r - sky.b, greaterThan(40));
+    expect(ground.r, closeTo(90, 12));
+  });
+
+  test('darkens faint print', () {
+    final page = _text();
+    for (final pixel in page) {
+      final value = pixel.r < 128 ? 125 : 215;
+      pixel.setRgb(value, value, value);
+    }
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    expect(_inkCount(fixed), greaterThan(_inkCount(_text()) * .6));
+  });
+
+  test('sets leaning margins upright', () {
+    final page = _paper();
+    double left(int y) => 120 + (y - 550) * .05;
+    double right(int y) => 680 - (y - 550) * .05;
+    for (var line = 100; line < 1000; line += 36) {
+      for (var x = left(line); x < right(line); x += 4) {
+        _dot(page, x.round(), line + x.round() % 9, 30);
+      }
+    }
+    final lean = findLean(_luma(page), _width, _height)!;
+    expect(lean.left, closeTo(.05, .006));
+    expect(lean.right, closeTo(-.05, .006));
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    expect(findLean(_luma(fixed), fixed.width, fixed.height), isNull);
+    expect(findLean(_luma(_text()), _width, _height), isNull);
+  });
 }

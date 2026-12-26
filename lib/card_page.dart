@@ -42,8 +42,14 @@ class _CardPageState extends State<CardPage> {
   /// Part of the preview's width that the frame takes.
   static const _part = .88;
 
-  /// How long the card has to lie still.
-  static const _still = Duration(milliseconds: 700);
+  /// How long the card has to lie still, and how long when a lamp shines on
+  /// it, which leaves time to read the hint and move the phone.
+  static const _still = Duration(milliseconds: 350);
+  static const _stillInGlare = Duration(milliseconds: 1800);
+
+  /// So many pictures in a row may miss the card before waiting starts anew. A
+  /// hand is never quite still, and in dim light an edge is easily lost.
+  static const _misses = 2;
 
   /// A camera that has not delivered a photo by then has lost it.
   static const _patience = Duration(seconds: 12);
@@ -64,6 +70,8 @@ class _CardPageState extends State<CardPage> {
   Corners? _last;
   final _clock = Stopwatch();
   double _sharpest = 0;
+  int _missed = 0;
+  bool _glare = false;
 
   /// After the front, the same side must first leave the frame.
   bool _mustLeave = false;
@@ -133,23 +141,34 @@ class _CardPageState extends State<CardPage> {
       if (_gone >= 4) setState(() => _mustLeave = false);
       return;
     }
+    final glares = glare(image, frame) > .04;
     final still =
         place == CardPlace.inPlace &&
         last != null &&
-        _moved(last, card!) < frame.width * .012 &&
-        sharp > _sharpest * .8;
-    if (!still) {
-      _clock
-        ..stop()
-        ..reset();
-    } else {
+        _moved(last, card!) < frame.width * .02 &&
+        sharp > _sharpest * .7;
+    if (still) {
+      _missed = 0;
       _clock.start();
-      if (_clock.elapsed >= _still) {
+      if (_clock.elapsed >= (glares ? _stillInGlare : _still)) {
         _take();
         return;
       }
+    } else if (++_missed > _misses) {
+      _clock
+        ..stop()
+        ..reset();
+    } else if (_clock.isRunning && place != CardPlace.inPlace) {
+      // Do not let the hint flicker.
+      if (card == null) _last = last;
+      return;
     }
-    if (place != _place) setState(() => _place = place);
+    if (place != _place || glares != _glare) {
+      setState(() {
+        _place = place;
+        _glare = glares;
+      });
+    }
   }
 
   double _moved(Corners a, Corners b) => [
@@ -164,6 +183,8 @@ class _CardPageState extends State<CardPage> {
     _last = null;
     _sharpest = 0;
     _gone = 0;
+    _missed = 0;
+    _glare = false;
     _mustLeave = mustLeave;
     _clock
       ..stop()
@@ -249,6 +270,8 @@ class _CardPageState extends State<CardPage> {
       CardPlace.tooFar => 'Biraz yaklaş.',
       CardPlace.tooClose => 'Biraz uzaklaş.',
       CardPlace.askew => 'Kartı düz tut.',
+      CardPlace.inPlace when _glare =>
+        'Işık karta vuruyor.\nTelefonu biraz yana kaydır.',
       CardPlace.inPlace => 'Güzel, sabit tut…',
     };
   }

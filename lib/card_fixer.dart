@@ -160,6 +160,123 @@ double _printSlope(img.Image small) {
   return scores[best] > usual * 1.5 ? (best - steps) * step : 0;
 }
 
+/// Evens out the light on a card when one side lies in shadow and the other
+/// one near the lamp, in place.
+///
+/// Only a slow change across the whole card counts as light. What is printed
+/// changes from place to place and does not follow such a slope.
+void evenLight(img.Image card) {
+  const cols = 14, rows = 9;
+  final w = card.width, h = card.height;
+  // The ground of the card in each cell: lighter than print, not the lightest.
+  final points = <(double, double, double)>[];
+  for (var row = 0; row < rows; row++) {
+    for (var col = 0; col < cols; col++) {
+      final values = <double>[];
+      for (var n = 0; n < 400; n++) {
+        final pixel = card.getPixel(
+          ((col + (n % 20 + .5) / 20) * w / cols).floor(),
+          ((row + (n ~/ 20 + .5) / 20) * h / rows).floor(),
+        );
+        values.add(pixel.luminance.toDouble());
+      }
+      values.sort();
+      final ground = values[300];
+      if (ground < 25) continue;
+      points.add((
+        (col + .5) / cols * 2 - 1,
+        (row + .5) / rows * 2 - 1,
+        math.log(ground),
+      ));
+    }
+  }
+  if (points.length < cols * rows * .5) return;
+
+  // 1, x, y, x², xy, y². Cells that stand out, such as a portrait, lose their
+  // weight from round to round.
+  List<double> terms(double x, double y) => [1, x, y, x * x, x * y, y * y];
+  var fit = List.filled(6, 0.0);
+  for (var round = 0; round < 12; round++) {
+    final sums = [for (var i = 0; i < 6; i++) List.filled(7, 0.0)];
+    for (final (x, y, value) in points) {
+      final t = terms(x, y);
+      final off = round == 0 ? 0.0 : value - _dot(fit, t);
+      final weight = 1 / (1 + math.pow(off / .06, 2));
+      for (var i = 0; i < 6; i++) {
+        for (var j = 0; j < 6; j++) {
+          sums[i][j] += weight * t[i] * t[j];
+        }
+        sums[i][6] += weight * t[i] * value;
+      }
+    }
+    for (var i = 0; i < 6; i++) {
+      sums[i][i] += .02;
+    }
+    fit = _solve(sums);
+  }
+  final offs = [
+    for (final (x, y, value) in points) (value - _dot(fit, terms(x, y))).abs(),
+  ]..sort();
+  final spread = offs[offs.length ~/ 2];
+  var low = double.infinity, high = -double.infinity;
+  for (final (x, y, _) in points) {
+    final value = _dot(fit, terms(x, y));
+    low = math.min(low, value);
+    high = math.max(high, value);
+  }
+  // Nothing to do, or the brightness follows the print and not the light.
+  if (high - low < .08 || spread > (high - low) * .3) return;
+
+  // The light at the brighter end is the right one, unless it is a hot spot.
+  final aim = low + (high - low) * .8;
+  final data = card.getBytes(order: img.ChannelOrder.rgb);
+  final across = Float64List(w * 2);
+  for (var x = 0; x < w; x++) {
+    final u = x / (w - 1) * 2 - 1;
+    across[x * 2] = fit[1] * u + fit[3] * u * u;
+    across[x * 2 + 1] = fit[4] * u;
+  }
+  final gains = Float64List(1024);
+  for (var i = 0; i < gains.length; i++) {
+    gains[i] = math.exp((i - 384) / 256).clamp(.7, 2.6);
+  }
+  for (var y = 0, i = 0; y < h; y++) {
+    final v = y / (h - 1) * 2 - 1;
+    final down = fit[0] + fit[2] * v + fit[5] * v * v;
+    for (var x = 0; x < w; x++) {
+      final light = down + across[x * 2] + across[x * 2 + 1] * v;
+      final gain = gains[((aim - light) * 256 + 384).round().clamp(0, 1023)];
+      for (var c = 0; c < 3; c++, i++) {
+        final value = data[i] * gain;
+        data[i] = value >= 255 ? 255 : value.round();
+      }
+    }
+  }
+}
+
+double _dot(List<double> a, List<double> b) {
+  var sum = 0.0;
+  for (var i = 0; i < a.length; i++) {
+    sum += a[i] * b[i];
+  }
+  return sum;
+}
+
+/// Solves linear equations; the last column holds the right-hand sides.
+List<double> _solve(List<List<double>> rows) {
+  final n = rows.length;
+  for (var i = 0; i < n; i++) {
+    for (var other = 0; other < n; other++) {
+      if (other == i) continue;
+      final part = rows[other][i] / rows[i][i];
+      for (var j = i; j <= n; j++) {
+        rows[other][j] -= part * rows[i][j];
+      }
+    }
+  }
+  return [for (var i = 0; i < n; i++) rows[i][n] / rows[i][i]];
+}
+
 /// Brings the brightness of a card's sides closer together, because the camera
 /// chooses it anew for every picture. Only a little, so that a side that is
 /// paler in reality stays so, and no colour is washed out.
