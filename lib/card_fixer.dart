@@ -163,86 +163,110 @@ double _printSlope(img.Image small) {
 /// Evens out the light on a card when one side lies in shadow and the other
 /// one near the lamp, in place.
 ///
-/// Only a slow change across the whole card counts as light. What is printed
-/// changes from place to place and does not follow such a slope.
+/// Light changes little from one place to the next, print changes with a jump.
+/// So only the small steps between neighbouring places of the same colour count,
+/// and a dark band or a coloured half of the card is not taken for shadow.
 void evenLight(img.Image card) {
-  const cols = 14, rows = 9;
+  const cols = 28, rows = 18;
   final w = card.width, h = card.height;
-  // The ground of the card in each cell: lighter than print, not the lightest.
-  final points = <(double, double, double)>[];
+  // The ground in each square, or null where there is no even ground.
+  final cells = <({double light, double red, double blue})?>[];
   for (var row = 0; row < rows; row++) {
     for (var col = 0; col < cols; col++) {
-      final values = <double>[];
-      for (var n = 0; n < 400; n++) {
-        final pixel = card.getPixel(
-          ((col + (n % 20 + .5) / 20) * w / cols).floor(),
-          ((row + (n ~/ 20 + .5) / 20) * h / rows).floor(),
-        );
-        values.add(pixel.luminance.toDouble());
+      final pixels = [
+        for (var n = 0; n < 196; n++)
+          card.getPixel(
+            ((col + (n % 14 + .5) / 14) * w / cols).floor(),
+            ((row + (n ~/ 14 + .5) / 14) * h / rows).floor(),
+          ),
+      ]..sort((a, b) => a.luminance.compareTo(b.luminance));
+      final low = pixels[100].luminance, high = pixels[175].luminance;
+      if (low < 12 || high > 250 || high > low * 1.12 + 4) {
+        cells.add(null);
+        continue;
       }
-      values.sort();
-      final ground = values[300];
-      if (ground < 25) continue;
-      points.add((
-        (col + .5) / cols * 2 - 1,
-        (row + .5) / rows * 2 - 1,
-        math.log(ground),
-      ));
+      var r = 0.0, g = 0.0, b = 0.0;
+      for (final pixel in pixels.sublist(100, 176)) {
+        r += pixel.r;
+        g += pixel.g;
+        b += pixel.b;
+      }
+      final light = .299 * r + .587 * g + .114 * b;
+      cells.add((light: math.log(light / 76), red: r / light, blue: b / light));
     }
   }
-  if (points.length < cols * rows * .5) return;
 
-  // 1, x, y, x², xy, y². Cells that stand out, such as a portrait, lose their
-  // weight from round to round.
-  List<double> terms(double x, double y) => [1, x, y, x * x, x * y, y * y];
-  var fit = List.filled(6, 0.0);
-  for (var round = 0; round < 12; round++) {
-    final sums = [for (var i = 0; i < 6; i++) List.filled(7, 0.0)];
-    for (final (x, y, value) in points) {
-      final t = terms(x, y);
-      final off = round == 0 ? 0.0 : value - _dot(fit, t);
-      final weight = 1 / (1 + math.pow(off / .06, 2));
-      for (var i = 0; i < 6; i++) {
-        for (var j = 0; j < 6; j++) {
-          sums[i][j] += weight * t[i] * t[j];
+  // x, y, x², xy, y² between -1 and 1; how much each differs between two
+  // neighbours, and how much the light does.
+  List<double> terms(double x, double y) => [x, y, x * x, x * y, y * y];
+  List<double> place(int col, int row) =>
+      terms((col + .5) / cols * 2 - 1, (row + .5) / rows * 2 - 1);
+  final steps = <(List<double>, double)>[];
+  for (var row = 0; row < rows; row++) {
+    for (var col = 0; col < cols; col++) {
+      final here = cells[row * cols + col];
+      if (here == null) continue;
+      for (final (dx, dy) in const [(1, 0), (0, 1), (2, 0), (0, 2)]) {
+        if (col + dx >= cols || row + dy >= rows) continue;
+        final there = cells[(row + dy) * cols + col + dx];
+        if (there == null) continue;
+        final change = there.light - here.light;
+        if (change.abs() > .09 * (dx + dy) ||
+            (there.red - here.red).abs() > .06 ||
+            (there.blue - here.blue).abs() > .06) {
+          continue;
         }
-        sums[i][6] += weight * t[i] * value;
+        final from = place(col, row), to = place(col + dx, row + dy);
+        steps.add(([for (var i = 0; i < 5; i++) to[i] - from[i]], change));
       }
     }
-    for (var i = 0; i < 6; i++) {
-      sums[i][i] += .02;
+  }
+  if (steps.length < 120) return;
+
+  var fit = List.filled(5, 0.0);
+  for (var round = 0; round < 10; round++) {
+    final sums = [for (var i = 0; i < 5; i++) List.filled(6, 0.0)];
+    for (final (t, change) in steps) {
+      final off = round == 0 ? 0.0 : change - _dot(fit, t);
+      final weight = 1 / (1 + math.pow(off / .015, 2));
+      for (var i = 0; i < 5; i++) {
+        for (var j = 0; j < 5; j++) {
+          sums[i][j] += weight * t[i] * t[j];
+        }
+        sums[i][5] += weight * t[i] * change;
+      }
+    }
+    for (var i = 0; i < 5; i++) {
+      sums[i][i] += .05;
     }
     fit = _solve(sums);
   }
-  final offs = [
-    for (final (x, y, value) in points) (value - _dot(fit, terms(x, y))).abs(),
-  ]..sort();
-  final spread = offs[offs.length ~/ 2];
   var low = double.infinity, high = -double.infinity;
-  for (final (x, y, _) in points) {
-    final value = _dot(fit, terms(x, y));
-    low = math.min(low, value);
-    high = math.max(high, value);
+  for (var row = 0; row < rows; row++) {
+    for (var col = 0; col < cols; col++) {
+      final value = _dot(fit, place(col, row));
+      low = math.min(low, value);
+      high = math.max(high, value);
+    }
   }
-  // Nothing to do, or the brightness follows the print and not the light.
-  if (high - low < .08 || spread > (high - low) * .3) return;
+  if (high - low < .08) return;
 
   // The light at the brighter end is the right one, unless it is a hot spot.
-  final aim = low + (high - low) * .8;
+  final aim = low + (high - low) * .65;
   final data = card.getBytes(order: img.ChannelOrder.rgb);
   final across = Float64List(w * 2);
   for (var x = 0; x < w; x++) {
     final u = x / (w - 1) * 2 - 1;
-    across[x * 2] = fit[1] * u + fit[3] * u * u;
-    across[x * 2 + 1] = fit[4] * u;
+    across[x * 2] = fit[0] * u + fit[2] * u * u;
+    across[x * 2 + 1] = fit[3] * u;
   }
   final gains = Float64List(1024);
   for (var i = 0; i < gains.length; i++) {
-    gains[i] = math.exp((i - 384) / 256).clamp(.7, 2.6);
+    gains[i] = math.exp((i - 384) / 256).clamp(.7, 2.2);
   }
   for (var y = 0, i = 0; y < h; y++) {
     final v = y / (h - 1) * 2 - 1;
-    final down = fit[0] + fit[2] * v + fit[5] * v * v;
+    final down = fit[1] * v + fit[4] * v * v;
     for (var x = 0; x < w; x++) {
       final light = down + across[x * 2] + across[x * 2 + 1] * v;
       final gain = gains[((aim - light) * 256 + 384).round().clamp(0, 1023)];
@@ -256,8 +280,9 @@ void evenLight(img.Image card) {
 
 /// Takes the colour of the lamp out of a card photo, in place.
 ///
-/// The ground of a card may be coloured itself, but its darkest print is black.
-/// So only a tint that both the ground and the print have comes from the lamp.
+/// The lightest part of a card is mostly white and its darkest print black, but
+/// either may be coloured. So only a pale tint that both of them have is taken
+/// for the colour of the lamp.
 void balanceColors(img.Image card) {
   final samples = <(double, double, double, double)>[];
   for (var y = 0; y < 270; y++) {
@@ -294,8 +319,9 @@ void balanceColors(img.Image card) {
   final ground = samples[samples.length * 3 ~/ 4].$1;
   final darkest = samples[samples.length ~/ 200].$1;
   if (darkest > ground * .45) return;
+  // Without the very lightest, which may be a reflection.
   final light = tint(
-    samples.where((s) => s.$1 > ground * .85 && s.$1 < ground * 1.1),
+    samples.sublist(samples.length * 95 ~/ 100, samples.length * 99 ~/ 100),
   );
   final dark = tint(
     samples.takeWhile((s) => s.$1 <= darkest + ground * .06)
@@ -307,6 +333,7 @@ void balanceColors(img.Image card) {
     }),
   );
   if (light == null || dark == null) return;
+  if (light.reduce(math.max) - light.reduce(math.min) > .45) return;
 
   final gains = [
     for (var c = 0; c < 3; c++)
@@ -314,7 +341,7 @@ void balanceColors(img.Image card) {
         final a = light[c] - 1, b = dark[c] - 1;
         if (a * b <= 0) return 1.0;
         final both = a.abs() < b.abs() ? a : b;
-        return 1 / (1 + both.clamp(-.25, .25));
+        return 1 / (1 + both.clamp(-.2, .2));
       }(),
   ];
   // The brightness stays the same.
@@ -409,7 +436,7 @@ void livenColors(List<img.Image> sides) {
   final light = level(.95).toDouble();
   final aim = math.max(222.0, light);
   final dark = [
-    level(.01) * .8,
+    level(.01) * .5,
     60.0,
     light - aim / mostGain,
   ].reduce(math.min).clamp(0.0, 60.0);
@@ -418,18 +445,21 @@ void livenColors(List<img.Image> sides) {
   for (var i = 0; i < 256; i++) {
     final t = ((i - dark) * gain / 255).clamp(0.0, 1.0);
     // A gentle S: darker shadows, lighter ground.
-    curve[i] = (255 * (t + .25 * t * (1 - t) * (2 * t - 1))).round();
+    curve[i] = (255 * (t + .12 * t * (1 - t) * (2 * t - 1))).round();
   }
 
   for (final side in sides) {
     for (final pixel in side) {
-      // Every colour on its own, which takes the grey veil off and makes the
-      // colours stronger as well. Changing only the brightness would turn a
-      // pale red into a dark and dull one.
+      // Changing every colour on its own takes the grey veil off, but pushes
+      // orange towards red. Changing all three alike keeps the hue, but
+      // leaves pale colours dull. Halfway comes closest to the real card.
+      final r = pixel.r.toInt(), g = pixel.g.toInt(), b = pixel.b.toInt();
+      final strongest = math.max(r, math.max(g, b));
+      final scale = curve[strongest] / math.max(1, strongest);
       pixel.setRgb(
-        curve[pixel.r.toInt()],
-        curve[pixel.g.toInt()],
-        curve[pixel.b.toInt()],
+        math.min(255, (curve[r] + r * scale) / 2).round(),
+        math.min(255, (curve[g] + g * scale) / 2).round(),
+        math.min(255, (curve[b] + b * scale) / 2).round(),
       );
     }
   }

@@ -248,11 +248,11 @@ void main() {
     ];
     livenColors(sides);
     final red = sides[0].getPixel(200, 200);
-    expect(red.r - red.g, greaterThan(90));
+    expect(red.r - red.g, greaterThan(70));
     // Stronger, but not darker: a dark red looks dull.
     expect(red.r, greaterThan(155));
     expect(sides[1].getPixel(200, 200).r, red.r);
-    expect(sides[0].getPixel(500, 150).luminance, lessThan(60));
+    expect(sides[0].getPixel(500, 150).luminance, lessThan(65));
     final front = sides[0].getPixel(5, 5), back = sides[1].getPixel(5, 5);
     expect(front.luminance, inInclusiveRange(205, 245));
     expect(front.b, greaterThan(front.r));
@@ -349,5 +349,27 @@ void main() {
     balanceColors(both);
     final ground = both.getPixel(20, 20);
     expect(ground.r - ground.b, lessThan(45));
+  });
+
+  test('leaves an orange card with a black band and white boxes alone', () {
+    final card = img.Image(width: 856, height: 540)
+      ..clear(img.ColorRgb8(195, 80, 30));
+    void box(int x1, int y1, int x2, int y2, img.Color color) =>
+        img.fillRect(card, x1: x1, y1: y1, x2: x2, y2: y2, color: color);
+    box(0, 40, 855, 165, img.ColorRgb8(48, 36, 32));
+    box(20, 325, 400, 450, img.ColorRgb8(205, 200, 200));
+    box(440, 325, 830, 450, img.ColorRgb8(205, 200, 200));
+    evenLight(card);
+    balanceColors(card);
+    for (final (x, y) in [(400, 20), (30, 250), (800, 250), (400, 500)]) {
+      final pixel = card.getPixel(x, y);
+      expect(pixel.r, closeTo(195, 6));
+      expect(pixel.g, closeTo(80, 6));
+      expect(pixel.b, closeTo(30, 6));
+    }
+    livenColors([card]);
+    final orange = card.getPixel(400, 500);
+    // Neither redder nor yellower than it was.
+    expect(orange.g / orange.r, closeTo(80 / 195, .07));
   });
 }
