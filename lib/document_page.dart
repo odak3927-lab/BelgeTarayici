@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import 'document_store.dart';
+import 'ocr.dart';
 import 'share.dart';
+import 'text_page.dart';
 
 /// Shows a scan's pages one under the other; pinch to zoom.
 class DocumentPage extends StatefulWidget {
@@ -11,12 +13,14 @@ class DocumentPage extends StatefulWidget {
     super.key,
     required this.document,
     required this.store,
-    required this.share,
+    required this.sharing,
+    required this.readPage,
   });
 
   final ScannedDocument document;
   final DocumentStore store;
-  final ShareFunction share;
+  final Sharing sharing;
+  final ReadPageFunction readPage;
 
   @override
   State<DocumentPage> createState() => _DocumentPageState();
@@ -43,6 +47,19 @@ class _DocumentPageState extends State<DocumentPage> {
     if (mounted) setState(() => _document = changed);
   }
 
+  void _openText() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TextPage(
+          document: _document,
+          store: widget.store,
+          sharing: widget.sharing,
+          readPage: widget.readPage,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = _document.pagePaths;
@@ -51,14 +68,23 @@ class _DocumentPageState extends State<DocumentPage> {
         title: Text(_document.name),
         actions: [
           IconButton(
-            onPressed: () =>
-                _guard(() => widget.share(_document), 'Belge paylaşılamadı.'),
+            onPressed: () => _guard(
+              () => widget.sharing.pdf(_document),
+              'Belge paylaşılamadı.',
+            ),
             tooltip: 'Paylaş',
             icon: const Icon(Icons.share_outlined),
           ),
-          if (_document.hasFixed)
-            PopupMenuButton<void>(
-              itemBuilder: (_) => [
+          PopupMenuButton<void>(
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                onTap: () => _guard(
+                  () => widget.sharing.images(_document),
+                  'Belge paylaşılamadı.',
+                ),
+                child: const Text('Resim olarak paylaş'),
+              ),
+              if (_document.hasFixed)
                 PopupMenuItem(
                   onTap: () =>
                       _guard(_switchVersion, 'Görünüm değiştirilemedi.'),
@@ -68,14 +94,19 @@ class _DocumentPageState extends State<DocumentPage> {
                         : 'Orijinal taramaya dön',
                   ),
                 ),
-              ],
-            ),
+            ],
+          ),
         ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _openText,
+        icon: const Icon(Icons.text_snippet_outlined),
+        label: const Text('Metne çevir'),
       ),
       body: InteractiveViewer(
         maxScale: 5,
         child: ListView.separated(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
           itemCount: pages.length,
           separatorBuilder: (_, _) => const SizedBox(height: 12),
           itemBuilder: (_, index) => Image.file(

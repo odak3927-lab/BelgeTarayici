@@ -1,0 +1,134 @@
+/// One line of recognised text and where it is on the page.
+class OcrLine {
+  const OcrLine(this.text, this.left, this.top, this.right, this.bottom);
+
+  final String text;
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+
+  double get height => bottom - top;
+  double get middle => (top + bottom) / 2;
+}
+
+/// Puts recognised lines in reading order and joins them into paragraphs, so
+/// that copied text does not break off at the end of every printed line.
+String layoutText(List<OcrLine> lines) {
+  final usable = [
+    for (final line in lines)
+      if (line.text.trim().isNotEmpty) line,
+  ];
+  if (usable.isEmpty) return '';
+  return _columns(_rows(usable))
+      .map(_paragraphs)
+      .where((text) => text.isNotEmpty)
+      .join('\n\n');
+}
+
+/// Pieces that stand next to each other, for example in justified text where
+/// wide gaps split a line, become one row.
+List<List<OcrLine>> _rows(List<OcrLine> lines) {
+  final rows = <List<OcrLine>>[];
+  for (final line in [...lines]..sort((a, b) => a.middle.compareTo(b.middle))) {
+    final last = rows.lastOrNull;
+    if (last != null) {
+      final middle =
+          last.fold(0.0, (sum, piece) => sum + piece.middle) / last.length;
+      final height = last
+          .followedBy([line])
+          .map((piece) => piece.height)
+          .reduce((a, b) => a < b ? a : b);
+      if ((line.middle - middle).abs() < height * .5) {
+        last.add(line);
+        continue;
+      }
+    }
+    rows.add([line]);
+  }
+  for (final row in rows) {
+    row.sort((a, b) => a.left.compareTo(b.left));
+  }
+  return rows;
+}
+
+/// Splits facing pages and newspaper columns, which are read one after the
+/// other. Headings above the columns stay in front.
+List<List<OcrLine>> _columns(List<List<OcrLine>> rows) {
+  List<OcrLine> joined(Iterable<List<OcrLine>> rows) => [
+    for (final row in rows) _join(row),
+  ];
+
+  for (var skip = 0; skip <= 3 && rows.length - skip >= 5; skip++) {
+    final body = rows.skip(skip).expand((row) => row).toList();
+    final gap = _gutter(body);
+    if (gap == null) continue;
+    return [
+      if (skip > 0) joined(rows.take(skip)),
+      ..._columns(_rows([...body.where((line) => line.right <= gap)])),
+      ..._columns(_rows([...body.where((line) => line.left >= gap)])),
+    ];
+  }
+  return [joined(rows)];
+}
+
+/// An empty strip from top to bottom with a real column on both sides.
+double? _gutter(List<OcrLine> lines) {
+  final sorted = [...lines]..sort((a, b) => a.left.compareTo(b.left));
+  final left = sorted.first.left;
+  final right = lines.map((l) => l.right).reduce((a, b) => a > b ? a : b);
+  final width = right - left;
+  var reach = sorted.first.right;
+  for (var i = 1; i < sorted.length; i++) {
+    final start = sorted[i].left;
+    if (start - reach > width * .02 &&
+        reach - left > width * .25 &&
+        right - start > width * .25 &&
+        i >= 5 &&
+        sorted.length - i >= 5) {
+      return (reach + start) / 2;
+    }
+    if (sorted[i].right > reach) reach = sorted[i].right;
+  }
+  return null;
+}
+
+OcrLine _join(List<OcrLine> row) => OcrLine(
+  row.map((piece) => piece.text.trim()).join(' '),
+  row.first.left,
+  row.map((piece) => piece.top).reduce((a, b) => a < b ? a : b),
+  row.map((piece) => piece.right).reduce((a, b) => a > b ? a : b),
+  row.map((piece) => piece.bottom).reduce((a, b) => a > b ? a : b),
+);
+
+String _paragraphs(List<OcrLine> lines) {
+  final left = lines.map((l) => l.left).reduce((a, b) => a < b ? a : b);
+  final right = lines.map((l) => l.right).reduce((a, b) => a > b ? a : b);
+  final width = right - left;
+  final out = StringBuffer(lines.first.text);
+  for (var i = 1; i < lines.length; i++) {
+    final before = lines[i - 1], line = lines[i];
+    // A printed line that reaches the right margin goes on in the next one,
+    // unless there is a clear gap or the next line is indented.
+    final goesOn =
+        right - before.right < width * .06 &&
+        line.top - before.bottom < before.height * 1.2 &&
+        line.left - before.left < before.height * 1.2;
+    if (!goesOn) {
+      out.write('\n${line.text}');
+    } else if (_hyphenated.hasMatch(before.text) &&
+        _lowercase.hasMatch(line.text)) {
+      final text = out.toString();
+      out
+        ..clear()
+        ..write(text.substring(0, text.length - 1))
+        ..write(line.text);
+    } else {
+      out.write(' ${line.text}');
+    }
+  }
+  return out.toString();
+}
+
+final _hyphenated = RegExp(r'\p{L}[-\u00AD\u2010]$', unicode: true);
+final _lowercase = RegExp(r'^\p{Ll}', unicode: true);

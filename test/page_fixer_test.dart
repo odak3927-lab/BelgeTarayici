@@ -70,6 +70,14 @@ void main() {
     expect(fixPage(_jpeg(photo)), isNull);
   });
 
+  test('leaves a dark picture with tilted lines alone', () {
+    final picture = _text(top: .04, bottom: .02);
+    for (final pixel in picture) {
+      pixel.setRgb(pixel.r * .7, pixel.g * .7, pixel.b * .7);
+    }
+    expect(fixPage(_jpeg(picture)), isNull);
+  });
+
   test('removes a grainy strip but keeps writing next to it', () {
     final page = _text();
     final random = math.Random(5);

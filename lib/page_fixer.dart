@@ -9,12 +9,23 @@ Uint8List? fixPage(Uint8List jpeg) {
   final decoded = img.decodeJpg(jpeg);
   if (decoded == null) return null;
   var page = _Page.fromImage(decoded);
+  if (!_isPaper(page.luma())) return null;
 
   final cleaned = _cleanEdges(page);
   final bend = findBend(page.luma(), page.width, page.height);
   if (bend != null) page = _straighten(page, bend);
   if (bend == null && !cleaned) return null;
   return img.encodeJpg(page.toImage(), quality: 90);
+}
+
+/// Whether most of the page is white or nearly white. Photos and full-colour
+/// covers are left exactly as they were scanned.
+bool _isPaper(Uint8List luma) {
+  var light = 0;
+  for (final value in luma) {
+    if (value >= 215) light++;
+  }
+  return light > luma.length * .6;
 }
 
 /// 8-bit RGB pixels.

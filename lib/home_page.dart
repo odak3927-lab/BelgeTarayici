@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'document_page.dart';
 import 'document_store.dart';
+import 'ocr.dart';
 import 'scanner.dart';
 import 'share.dart';
 
@@ -14,12 +15,14 @@ class HomePage extends StatefulWidget {
     super.key,
     required this.store,
     required this.scan,
-    required this.share,
+    required this.sharing,
+    required this.readPage,
   });
 
   final DocumentStore store;
   final ScanFunction scan;
-  final ShareFunction share;
+  final Sharing sharing;
+  final ReadPageFunction readPage;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -118,7 +121,8 @@ class _HomePageState extends State<HomePage> {
         builder: (_) => DocumentPage(
           document: document,
           store: widget.store,
-          share: widget.share,
+          sharing: widget.sharing,
+          readPage: widget.readPage,
         ),
       ),
     );
@@ -166,7 +170,7 @@ class _HomePageState extends State<HomePage> {
   void _run(_Action action, ScannedDocument document) {
     switch (action) {
       case _Action.share:
-        _guard(() => widget.share(document), 'Belge paylaşılamadı.');
+        _guard(() => widget.sharing.pdf(document), 'Belge paylaşılamadı.');
       case _Action.rename:
         _rename(document);
       case _Action.delete:

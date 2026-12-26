@@ -113,6 +113,22 @@ class DocumentStore {
     return (await _read(document.directory))!;
   }
 
+  /// The text read earlier from the version of [document] now shown.
+  Future<String?> savedText(ScannedDocument document) async {
+    final file = _textFile(document);
+    return await file.exists() ? file.readAsString() : null;
+  }
+
+  Future<void> saveText(ScannedDocument document, String text) async {
+    final file = _textFile(document);
+    final temp = File('${file.path}.tmp');
+    await temp.writeAsString(text, flush: true);
+    await temp.rename(file.path);
+  }
+
+  File _textFile(ScannedDocument document) =>
+      File('${p.withoutExtension(document.pdfPath)}.txt');
+
   Future<void> rename(ScannedDocument document, String name) => _writeMeta(
     document.directory,
     name.trim(),
@@ -200,7 +216,7 @@ String searchKey(String text) => text
     .toLowerCase();
 
 /// Turns a document name into a file name that other apps accept.
-String pdfShareName(String name) {
+String shareName(String name, String extension) {
   final safe = name.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '-').trim();
-  return '${safe.isEmpty ? 'Belge' : safe}.pdf';
+  return '${safe.isEmpty ? 'Belge' : safe}$extension';
 }

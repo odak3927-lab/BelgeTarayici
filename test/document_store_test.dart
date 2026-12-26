@@ -98,6 +98,19 @@ void main() {
     expect(await File(original.pagePaths.first).readAsString(), 'ilk');
   });
 
+  test('keeps the text of each version apart', () async {
+    store = DocumentStore(
+      store.root,
+      fix: (_) async => (pages: [Uint8List(1)], pdf: Uint8List(1)),
+    );
+    final fixed = await store.addFixed(await add(DateTime(2026)));
+    expect(await store.savedText(fixed), isNull);
+    await store.saveText(fixed, 'düz');
+    expect(await store.savedText(fixed), 'düz');
+    final original = await store.showOriginal(fixed, true);
+    expect(await store.savedText(original), isNull);
+  });
+
   test('a page that needs no correction stays as scanned', () async {
     store = DocumentStore(store.root, fix: (_) async => null);
     final document = await store.addFixed(await add(DateTime(2026)));
@@ -109,7 +122,7 @@ void main() {
   });
 
   test('share name is a valid file name', () {
-    expect(pdfShareName('Fatura 1/2: Ocak'), 'Fatura 1-2- Ocak.pdf');
-    expect(pdfShareName(' '), 'Belge.pdf');
+    expect(shareName('Fatura 1/2: Ocak', '.pdf'), 'Fatura 1-2- Ocak.pdf');
+    expect(shareName(' ', '.jpg'), 'Belge.jpg');
   });
 }

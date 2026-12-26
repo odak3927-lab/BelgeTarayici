@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/main.dart';
 import 'package:belge_tarayici/scanner.dart';
+import 'package:belge_tarayici/share.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -32,6 +34,15 @@ class FakeStore extends DocumentStore {
   }
 
   bool fixFails = false;
+  final texts = <String, String>{};
+
+  @override
+  Future<String?> savedText(ScannedDocument document) async =>
+      texts[document.pdfPath];
+
+  @override
+  Future<void> saveText(ScannedDocument document, String text) async =>
+      texts[document.pdfPath] = text;
 
   ScannedDocument _change(ScannedDocument old, {String? name, bool? original}) {
     final changed = ScannedDocument(
@@ -69,13 +80,30 @@ class FakeStore extends DocumentStore {
       documents.remove(document);
 }
 
+class FakeSharing implements Sharing {
+  final shared = <String>[];
+
+  @override
+  Future<void> pdf(ScannedDocument document) async =>
+      shared.add('pdf ${document.name}');
+
+  @override
+  Future<void> images(ScannedDocument document) async =>
+      shared.add('resim ${document.name}');
+
+  @override
+  Future<void> text(String text) async => shared.add('metin $text');
+}
+
 void main() {
   late FakeStore store;
-  final shared = <String>[];
+  late FakeSharing sharing;
+  final readPages = <String>[];
 
   setUp(() {
     store = FakeStore();
-    shared.clear();
+    sharing = FakeSharing();
+    readPages.clear();
   });
 
   Future<void> start(WidgetTester tester, ScanFunction scan) async {
@@ -83,7 +111,11 @@ void main() {
       BelgeTarayiciApp(
         store: store,
         scan: scan,
-        share: (document) async => shared.add(document.name),
+        sharing: sharing,
+        readPage: (path) async {
+          readPages.add(path);
+          return 'yazı $path';
+        },
       ),
     );
     await tester.pumpAndSettle();
@@ -119,6 +151,44 @@ void main() {
     expect(store.documents.single.showsOriginal, isTrue);
     await choose(tester, 'Düzeltilmiş hâline dön');
     expect(store.documents.single.showsOriginal, isFalse);
+  });
+
+  testWidgets('reads, copies and shares the text once', (tester) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tara'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Metne çevir'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tümünü kopyala'));
+    await tester.pumpAndSettle();
+    expect(copied, 'yazı /1.jpg\n\nyazı /2.jpg');
+    await tester.tap(find.byTooltip('Metni paylaş'));
+    expect(sharing.shared, ['metin $copied']);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Metne çevir'));
+    await tester.pumpAndSettle();
+    expect(find.text(copied!), findsOneWidget);
+    expect(readPages, hasLength(2));
+  });
+
+  testWidgets('shares the pages as pictures', (tester) async {
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tara'));
+    await tester.pumpAndSettle();
+    await choose(tester, 'Resim olarak paylaş');
+    expect(sharing.shared, ['resim Tarama 1']);
   });
 
   testWidgets('a failed correction still saves the scan', (tester) async {
@@ -175,7 +245,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await choose(tester, 'Paylaş');
-    expect(shared, ['İş sözleşmesi']);
+    expect(sharing.shared, ['pdf İş sözleşmesi']);
 
     await choose(tester, 'Sil');
     await tester.tap(find.text('Vazgeç'));

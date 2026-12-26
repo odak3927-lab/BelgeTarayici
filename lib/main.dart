@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'document_store.dart';
 import 'home_page.dart';
+import 'ocr.dart';
 import 'scanner.dart';
 import 'share.dart';
 
@@ -16,7 +17,8 @@ Future<void> main() async {
     BelgeTarayiciApp(
       store: DocumentStore(Directory(p.join(documents.path, 'taramalar'))),
       scan: scanWithMlKit,
-      share: sharePdf,
+      sharing: const Sharing(),
+      readPage: readPageWithMlKit,
     ),
   );
 }
@@ -26,12 +28,14 @@ class BelgeTarayiciApp extends StatelessWidget {
     super.key,
     required this.store,
     required this.scan,
-    required this.share,
+    required this.sharing,
+    required this.readPage,
   });
 
   final DocumentStore store;
   final ScanFunction scan;
-  final ShareFunction share;
+  final Sharing sharing;
+  final ReadPageFunction readPage;
 
   @override
   Widget build(BuildContext context) {
@@ -49,7 +53,12 @@ class BelgeTarayiciApp extends StatelessWidget {
       locale: const Locale('tr'),
       supportedLocales: const [Locale('tr')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      home: HomePage(store: store, scan: scan, share: share),
+      home: HomePage(
+        store: store,
+        scan: scan,
+        sharing: sharing,
+        readPage: readPage,
+      ),
     );
   }
 }

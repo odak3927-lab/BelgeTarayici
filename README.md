@@ -4,11 +4,12 @@ Android telefonlar için sade bir belge tarayıcı.
 
 - Sayfayı otomatik bulur, çeker, kırpar ve düzeltir.
 - Eğri satırları düzeltir, kitap sırtının gölgesini temizler. Orijinal tarama da saklanır.
+- Taramadaki yazıyı telefonda, kopyalanabilir metne çevirir.
 - Birden çok sayfayı tek PDF'te toplar.
 - Taramaları listeler, arar, yeniden adlandırır, siler ve paylaşır.
 - Üyelik ve sunucu yoktur. Taramalar telefonda kalır.
 
-Android 7 veya üstü ve Google Play hizmetleri gerekir. Tarama ekranı
+64 bit bir telefon, Android 7 veya üstü ve Google Play hizmetleri gerekir. Tarama ekranı
 [Google ML Kit](https://developers.google.com/ml-kit/vision/doc-scanner) ile çalışır.
 
 ## Geliştirme
@@ -26,5 +27,5 @@ anahtarla imzalanmalıdır. Anahtar bu depoda durmaz. `android/key.properties`
 dosyasına `storeFile`, `storePassword`, `keyAlias` ve `keyPassword` yazılır, sonra:
 
 ```sh
-flutter build apk --release --target-platform android-arm,android-arm64
+flutter build apk --release --target-platform android-arm64
 ```
