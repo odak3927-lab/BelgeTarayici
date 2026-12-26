@@ -14,7 +14,8 @@ List<ReadWord> read(String words) => [
 final known = TurkishWords.of(
   'şekilde sekilde ifade edilmesini farkındalık çalışılır tanımlarız her ailenin var '
           'varmı mı istek an tamamlayamayan tekrarlayınız yazınız yazımız demek '
-          'dernek derneklere kurma yaşla yaşta'
+          'dernek derneklere kurma yaşla yaşta anahtarıyla çocuk kendi '
+          'sayılma'
       .split(' '),
 );
 
@@ -58,6 +59,45 @@ void main() {
       ),
       'demek kurma ve kurulu derneklere',
     );
+  });
+
+  test('repairs words without a second reading', () {
+    expect(merge('anahtarıylu', const []), 'anahtarıyla');
+    expect(merge('tekrarlayınız olurdu', const []), 'tekrarlayınız olurdu');
+  });
+
+  test('joins a broken word that also lost letters', () {
+    expect(merge('tekrarluy nz.', read('tekrarlayınız.:89')), 'tekrarlayınız.');
+  });
+
+  test('reads a faded comma, but keeps sentences and abbreviations', () {
+    expect(merge('çocuk. kendi', const []), 'çocuk, kendi');
+    for (final line in ['çocuk. Kendi', 'vb. kendi', 'prof. kendi', 'son.']) {
+      expect(merge(line, const []), line);
+    }
+  });
+
+  test('does not lose the first letter of a line', () {
+    expect(
+      merge('Cevaplarınızın tümü', read('evaplarınızın:85 tümü:96')),
+      'Cevaplarınızın tümü',
+    );
+  });
+
+  test('puts back a closing quotation mark', () {
+    expect(merge('"Var Teste', read('“Var:90 Test”e:87')), '"Var Test"e');
+  });
+
+  test('repairs parentheses only on a page of such questions', () {
+    const broken = '1. (Fiziksel\n4 (0Çocuğun\n6. 0Çocukların\n8. (Devamı)';
+    const clean = '\n2. ( ) Bir\n3. ( ) İki\n5. ( ) Üç';
+    expect(repairQuestions(broken), broken);
+    expect(
+      repairQuestions('1. (Fiziksel\n4 (0Çocuğun\n6. 0Çocukların$clean'),
+      '1. ( ) Fiziksel\n4. ( ) Çocuğun\n6. ( ) Çocukların$clean',
+    );
+    const others = '7. Devlet\n20 Kasım\n(Not) son\n8. (Ek) son';
+    expect(repairQuestions('$others$clean'), '$others$clean');
   });
 
   test('writes empty parentheses of a question alike', () {

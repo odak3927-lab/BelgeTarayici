@@ -28,6 +28,7 @@ class _TextPageState extends State<TextPage> {
   String? _text;
   int _done = 0;
   bool _failed = false;
+  String? _problem;
 
   @override
   void initState() {
@@ -41,13 +42,18 @@ class _TextPageState extends State<TextPage> {
       if (text == null) {
         final pages = <String>[];
         for (final path in widget.document.pagePaths) {
-          pages.add(await widget.readPage(path));
+          final page = await widget.readPage(path);
+          pages.add(page.text);
+          _problem ??= page.problem;
           // Stop when the user has left the screen.
           if (!mounted) return;
           setState(() => _done = pages.length);
         }
         text = pages.where((page) => page.isNotEmpty).join('\n\n');
-        await widget.store.saveText(widget.document, text);
+        // Read again next time when a part of the reading did not work.
+        if (_problem == null) {
+          await widget.store.saveText(widget.document, text);
+        }
       }
       if (mounted) setState(() => _text = text);
     } catch (error, stack) {
@@ -103,9 +109,25 @@ class _TextPageState extends State<TextPage> {
       body: ready
           ? SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-              child: SelectableText(
-                text,
-                style: Theme.of(context).textTheme.bodyLarge,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_problem case final problem?)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(
+                        'Türkçe düzeltme çalışmadı, metinde daha çok hata '
+                        'olabilir.\nAyrıntı: $problem',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  SelectableText(
+                    text,
+                    style: Theme.of(context).textTheme.bodyLarge,
+                  ),
+                ],
               ),
             )
           : Center(child: _status(text)),

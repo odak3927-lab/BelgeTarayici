@@ -108,11 +108,13 @@ void main() {
   late FakeStore store;
   late FakeSharing sharing;
   final readPages = <String>[];
+  String? problem;
 
   setUp(() {
     store = FakeStore();
     sharing = FakeSharing();
     readPages.clear();
+    problem = null;
   });
 
   Future<void> start(WidgetTester tester, ScanFunction scan) async {
@@ -123,7 +125,7 @@ void main() {
         sharing: sharing,
         readPage: (path) async {
           readPages.add(path);
-          return 'yazı $path';
+          return (text: 'yazı $path', problem: problem);
         },
       ),
     );
@@ -241,6 +243,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(copied!), findsOneWidget);
     expect(readPages, hasLength(2));
+  });
+
+  testWidgets('says when the Turkish correction did not run', (tester) async {
+    problem = 'motor yok';
+    await start(tester, twoPages);
+    await tester.tap(find.text('Metin'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('motor yok'), findsOneWidget);
+    // Not kept, so that it is read again next time.
+    expect(store.texts, isEmpty);
   });
 
   test('shows the version that is built', () {

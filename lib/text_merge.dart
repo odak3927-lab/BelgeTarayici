@@ -13,7 +13,8 @@ typedef ReadWord = ({String text, double confidence});
 /// given up for one that it does not have.
 String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
   final first = line.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
-  if (first.isEmpty || second.isEmpty) return _emptyParentheses(line);
+  if (first.isEmpty) return line;
+  if (second.isEmpty) return _emptyParentheses(_correct(first, known));
 
   // Match the words in order, at the lowest total difference.
   const alone = .6;
@@ -63,9 +64,7 @@ String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
       j--;
     }
   }
-  return _emptyParentheses(
-    [for (final word in words) _splitM(word, known)].join(' '),
-  );
+  return _emptyParentheses(_correct(words, known));
 }
 
 /// Whether the first reading broke one word, [second], into [start] and [end].
@@ -82,11 +81,62 @@ bool _isSplit(String start, String end, ReadWord second, TurkishWords known) {
       !_particles.contains(TurkishWords.lowercase(b.core)) &&
       !(known.contains(a.core) && known.contains(b.core)) &&
       known.contains(whole) &&
-      _difference(a.core + b.core, whole) <= .15;
+      // Letters can be lost at the break too, as in "tekrarluy nz".
+      _difference(a.core + b.core, whole) <=
+          (second.confidence >= 85 && !known.contains(a.core) ? .3 : .15);
 }
 
 /// Short words that are always written apart.
 const _particles = {'mı', 'mi', 'mu', 'mü', 'de', 'da', 'ki', 've'};
+
+/// Corrections that need no second reading.
+String _correct(List<String> words, TurkishWords known) {
+  final out = [
+    for (final word in words) _splitM(_restoreA(word, known), known),
+  ];
+  for (var i = 0; i + 1 < out.length; i++) {
+    out[i] = _comma(out[i], out[i + 1], known);
+  }
+  return out.join(' ');
+}
+
+/// In a smudged print "a" looks like "u". A Turkish word has no "u" after "a"
+/// or "ı", so this changes only words that do not exist.
+String _restoreA(String text, TurkishWords known) {
+  final word = _Word(text);
+  final core = word.core;
+  if (core.length < 7 || !_lowercase.hasMatch(core) || known.contains(core)) {
+    return text;
+  }
+  final fits = [
+    for (final match in _misplacedU.allMatches(core))
+      if ('${core.substring(0, match.end - 1)}a${core.substring(match.end)}'
+          case final fixed when known.contains(fixed))
+        fixed,
+  ];
+  return fits.length == 1 ? '${word.before}${fits.single}${word.after}' : text;
+}
+
+final _misplacedU = RegExp('[aı][^aıoueiöü]+u');
+
+/// A comma whose tail faded looks like a full stop, but no sentence starts with
+/// a small letter.
+String _comma(String text, String next, TurkishWords known) {
+  final word = _Word(text), following = _Word(next);
+  final ends =
+      word.after == '.' &&
+      word.core.length >= 4 &&
+      _lowercase.hasMatch(word.core) &&
+      known.contains(word.core) &&
+      !_abbreviations.contains(word.core);
+  final goesOn =
+      following.before.isEmpty &&
+      _lowercase.hasMatch(following.core) &&
+      known.contains(following.core);
+  return ends && goesOn ? '${word.before}${word.core},' : text;
+}
+
+const _abbreviations = {'prof', 'yard', 'yakl', 'bknz', 'uzm'};
 
 /// In small print "rn" looks like "m". Only a word that does not exist is
 /// changed, and only when exactly one real word fits.
@@ -105,6 +155,28 @@ String _splitM(String text, TurkishWords known) {
   ];
   return fits.length == 1 ? '${word.before}${fits.single}${word.after}' : text;
 }
+
+/// Repairs the empty parentheses on a page of true or false questions.
+///
+/// "4 (0Çocuğun" could mean anything by itself. When at least three other
+/// numbered lines of [text] have empty parentheses, this one has them too.
+String repairQuestions(String text) {
+  final lines = text.split('\n');
+  if (lines.where(_cleanQuestion.hasMatch).length < 3) return text;
+  return [
+    for (final line in lines)
+      line.replaceFirstMapped(
+        _brokenQuestion,
+        (match) => '${match[1]}${match[2]!.isEmpty ? '.' : match[2]} ( ) ',
+      ),
+  ].join('\n');
+}
+
+final _cleanQuestion = RegExp(r'^\d{1,3}[.)] \( \) ');
+final _brokenQuestion = RegExp(
+  r'^(\d{1,3})(?!\d)([.)]?) ?(?:\( ?0? ?\)|\( ?0? ?(?!.*\))|0 ?\)?) ?(?=\p{Lu}\p{L})',
+  unicode: true,
+);
 
 /// Writes the empty parentheses of a true or false question the same way. They
 /// are often read as "()" or "(0".
@@ -139,10 +211,18 @@ bool _isJoined(List<String> first, int i, String second) {
 String _better(String first, ReadWord second, TurkishWords known) {
   final word = _Word(first);
   final other = _Word(second.text).core;
+  // A closing quotation mark before a suffix, as in "Test"e.
+  if (second.confidence >= 60 &&
+      _innerQuote.hasMatch(other) &&
+      other.replaceAll(_quote, '') == word.core) {
+    return '${word.before}${other.replaceAll(_quote, '"')}${word.after}';
+  }
   if (!_letters.hasMatch(word.core) || !_letters.hasMatch(other)) return first;
   final difference = _difference(word.core, other);
   final wasWord = known.contains(word.core), isWord = known.contains(other);
   if (wasWord && !isWord) return first;
+  // Letters at the edge of a line are easily cut off.
+  if (!isWord && word.core.contains(other)) return first;
   // The first reading often drops the marks of ş, ğ or ı.
   final addsMarks =
       _marks(other) > _marks(word.core) && _plain(other) == _plain(word.core);
@@ -152,6 +232,9 @@ String _better(String first, ReadWord second, TurkishWords known) {
       (second.confidence >= 80 && difference <= .5);
   return accept ? '${word.before}$other${word.after}' : first;
 }
+
+final _quote = RegExp('["“”„]');
+final _innerQuote = RegExp('^\\p{L}+["“”„]\\p{L}+\$', unicode: true);
 
 const _marked = {'ç': 'c', 'ğ': 'g', 'ı': 'i', 'ö': 'o', 'ş': 's', 'ü': 'u'};
 

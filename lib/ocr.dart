@@ -6,8 +6,11 @@ import 'text_layout.dart';
 import 'text_merge.dart';
 import 'turkish_words.dart';
 
+/// The text of a page. [problem] tells why the Turkish correction did not run.
+typedef PageText = ({String text, String? problem});
+
 /// Reads the text of one page image.
-typedef ReadPageFunction = Future<String> Function(String imagePath);
+typedef ReadPageFunction = Future<PageText> Function(String imagePath);
 
 const _tesseract = MethodChannel('belge_tarayici/ocr');
 
@@ -16,7 +19,7 @@ Future<TurkishWords>? _known;
 /// Google's recogniser finds the lines, also in difficult layouts, but often
 /// misreads faded Turkish letters. Tesseract, which knows Turkish words, then
 /// reads every line again and corrects it. Both run on the phone.
-Future<String> readPageOnPhone(String imagePath) async {
+Future<PageText> readPageOnPhone(String imagePath) async {
   final recognizer = TextRecognizer();
   final RecognizedText result;
   try {
@@ -25,9 +28,9 @@ Future<String> readPageOnPhone(String imagePath) async {
     await recognizer.close();
   }
   final lines = [for (final block in result.blocks) ...block.lines];
-  final second = await _readAgain(imagePath, lines);
+  final (words: second, :problem) = await _readAgain(imagePath, lines);
   final known = await (_known ??= TurkishWords.load());
-  return layoutText([
+  final text = layoutText([
     for (final (index, line) in lines.indexed)
       OcrLine(
         mergeReadings(line.text, second[index], known),
@@ -37,14 +40,15 @@ Future<String> readPageOnPhone(String imagePath) async {
         line.boundingBox.bottom,
       ),
   ]);
+  return (text: repairQuestions(text), problem: problem);
 }
 
-Future<List<List<ReadWord>>> _readAgain(
+Future<({List<List<ReadWord>> words, String? problem})> _readAgain(
   String imagePath,
   List<TextLine> lines,
 ) async {
   final nothing = [for (final _ in lines) const <ReadWord>[]];
-  if (lines.isEmpty) return nothing;
+  if (lines.isEmpty) return (words: nothing, problem: null);
   try {
     final answer = await _tesseract.invokeListMethod<List<Object?>>(
       'readLines',
@@ -61,7 +65,7 @@ Future<List<List<ReadWord>>> _readAgain(
         ],
       },
     );
-    return [
+    final read = [
       for (final words in answer!)
         [
           for (final word in words.cast<Map<Object?, Object?>>())
@@ -71,9 +75,16 @@ Future<List<List<ReadWord>>> _readAgain(
             ),
         ],
     ];
-  } on PlatformException catch (error) {
+    return (
+      words: read,
+      problem: read.every((words) => words.isEmpty) ? 'boş sonuç' : null,
+    );
+  } catch (error) {
     // The first reading is still useful.
     debugPrint('Second reading failed: $error');
-    return nothing;
+    return (
+      words: nothing,
+      problem: error is PlatformException ? '${error.message}' : '$error',
+    );
   }
 }
