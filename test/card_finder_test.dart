@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:belge_tarayici/card_camera.dart';
 import 'package:belge_tarayici/card_finder.dart';
 import 'package:belge_tarayici/card_fixer.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -162,6 +164,26 @@ void main() {
     expect(
       (row.first + row.last) / 2,
       closeTo(straight.width / 2, straight.width * .02),
+    );
+  });
+
+  test('cuts a card out of a photo that the phone stored sideways', () async {
+    final folder = await Directory.systemTemp.createTemp('kart_foto');
+    addTearDown(() => folder.delete(recursive: true));
+    // Turned to the left, with a note that it must be turned back.
+    final stored = img.copyRotate(scene(tilt: 10).photo, angle: -90)
+      ..exif.imageIfd.orientation = 6;
+    final photo = File('${folder.path}/foto.jpg');
+    await photo.writeAsBytes(img.encodeJpg(stored));
+    final path = await cutCardFile(photo.path, frame);
+    addTearDown(() => File(path).delete());
+    expect(await photo.exists(), isFalse);
+    final card = img.decodeJpg(await File(path).readAsBytes())!;
+    expect(card.width / card.height, closeTo(cardRatio, .02));
+    expect(card.getPixel(card.width ~/ 2, card.height ~/ 2).g, lessThan(80));
+    expect(
+      card.getPixel(card.width ~/ 10, card.height ~/ 2).g,
+      greaterThan(180),
     );
   });
 

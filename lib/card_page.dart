@@ -45,12 +45,16 @@ class _CardPageState extends State<CardPage> {
   /// How long the card has to lie still.
   static const _still = Duration(milliseconds: 700);
 
+  /// A camera that has not delivered a photo by then has lost it.
+  static const _patience = Duration(seconds: 12);
+
   CardCamera? _camera;
   StreamSubscription<GreyImage>? _frames;
   Object? _error;
   bool _ready = false;
   bool _taking = false;
   bool _finished = false;
+  bool _failed = false;
 
   /// The cut out front, while the back is being taken.
   Future<String>? _front;
@@ -100,6 +104,17 @@ class _CardPageState extends State<CardPage> {
       camera.close().ignore();
       if (mounted) setState(() => _error = error);
     }
+  }
+
+  /// Starts the camera again after it got stuck.
+  Future<void> _reopen() async {
+    final stuck = _camera;
+    setState(() => _ready = false);
+    _frames?.cancel();
+    _frames = null;
+    _camera = null;
+    await stuck?.close();
+    if (mounted) await _open();
   }
 
   void _look(GreyImage image) {
@@ -157,9 +172,12 @@ class _CardPageState extends State<CardPage> {
 
   Future<void> _take() async {
     if (_taking || !_ready) return;
-    setState(() => _taking = true);
+    setState(() {
+      _taking = true;
+      _failed = false;
+    });
     try {
-      final photo = await _camera!.takePicture();
+      final photo = await _camera!.takePicture().timeout(_patience);
       HapticFeedback.mediumImpact();
       final side = widget.cut(photo, _frame);
       if (!mounted) return _discard(side);
@@ -177,12 +195,11 @@ class _CardPageState extends State<CardPage> {
     } catch (error, stack) {
       debugPrint('Card picture failed: $error\n$stack');
       if (!mounted) return;
-      setState(() => _startOver(mustLeave: false));
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text('Fotoğraf çekilemedi. Yeniden dene.')),
-        );
+      setState(() {
+        _failed = true;
+        _startOver(mustLeave: _front != null);
+      });
+      if (error is TimeoutException) await _reopen();
     } finally {
       if (mounted && !_finished) setState(() => _taking = false);
     }
@@ -223,6 +240,7 @@ class _CardPageState extends State<CardPage> {
 
   String get _hint {
     if (_taking) return 'Çekiliyor, sabit tut…';
+    if (_failed) return 'Fotoğraf çekilemedi. Yeniden dene.';
     if (_mustLeave) return 'Ön yüz tamam. Şimdi kartı çevir.';
     return switch (_place) {
       CardPlace.none =>

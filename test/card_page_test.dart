@@ -14,6 +14,7 @@ class FakeCamera implements CardCamera {
   Object? problem;
   int photos = 0;
   bool closed = false;
+  bool loses = false;
 
   @override
   double get aspectRatio => 3 / 4;
@@ -27,7 +28,11 @@ class FakeCamera implements CardCamera {
   @override
   Stream<GreyImage> frames() => seen.stream;
   @override
-  Future<String> takePicture() async => '/foto${++photos}.jpg';
+  Future<String> takePicture() async {
+    photos++;
+    return loses ? Completer<String>().future : '/foto$photos.jpg';
+  }
+
   @override
   Future<void> close() async => closed = true;
 }
@@ -131,6 +136,23 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('shutter')));
     await tester.pumpAndSettle();
     expect(shots?.paths, ['/foto2.jpg.kart', '/foto3.jpg.kart']);
+  });
+
+  testWidgets('starts the camera again when a photo gets lost', (tester) async {
+    camera.loses = true;
+    await open(tester);
+    final stuck = camera;
+    await tester.tap(find.byKey(const ValueKey('shutter')));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('Çekiliyor'), findsOneWidget);
+    camera = FakeCamera();
+    await tester.pump(const Duration(seconds: 12));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('Fotoğraf çekilemedi'), findsOneWidget);
+    expect(stuck.closed, isTrue);
+    await tester.tap(find.byKey(const ValueKey('shutter')));
+    await tester.pumpAndSettle();
+    expect(find.text('Kimlik: arka yüz'), findsOneWidget);
   });
 
   testWidgets('a card can have only a front', (tester) async {
