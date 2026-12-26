@@ -23,6 +23,10 @@ Future<void> main() async {
   );
 }
 
+/// Shown on the home screen, so that it is clear which version is installed.
+/// Must match pubspec.yaml; a test checks it.
+const appVersion = '1.3.0';
+
 class BelgeTarayiciApp extends StatelessWidget {
   const BelgeTarayiciApp({
     super.key,
@@ -54,6 +58,7 @@ class BelgeTarayiciApp extends StatelessWidget {
       supportedLocales: const [Locale('tr')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       home: HomePage(
+        version: appVersion,
         store: store,
         scan: scan,
         sharing: sharing,

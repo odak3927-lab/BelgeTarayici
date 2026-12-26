@@ -183,6 +183,20 @@ void main() {
     expect(readPages, hasLength(2));
   });
 
+  test('shows the version that is built', () {
+    expect(
+      File('pubspec.yaml').readAsStringSync(),
+      contains('\nversion: $appVersion+'),
+    );
+  });
+
+  testWidgets('opens the text from the document list', (tester) async {
+    await store.add(pdfPath: '/a.pdf', pagePaths: ['/1.jpg']);
+    await start(tester, twoPages);
+    await choose(tester, 'Metne çevir');
+    expect(find.text('yazı /1.jpg'), findsOneWidget);
+  });
+
   testWidgets('shares the pages as pictures', (tester) async {
     await start(tester, twoPages);
     await tester.tap(find.text('Tara'));

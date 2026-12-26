@@ -36,6 +36,20 @@ img.Image _text({double top = 0, double bottom = 0}) {
   return image;
 }
 
+/// A straight column of lines between [left] and [right].
+img.Image _column(int left, int right) {
+  final page = _paper();
+  for (var line = 120; line < _height - 120; line += 36) {
+    for (var x = left; x < right; x += 4) {
+      _dot(page, x, line + x % 9, 30);
+    }
+  }
+  return page;
+}
+
+int _inkCount(img.Image image) =>
+    image.where((pixel) => pixel.luminance < 110).length;
+
 Uint8List _jpeg(img.Image image) => img.encodeJpg(image, quality: 95);
 
 Uint8List _luma(img.Image image) =>
@@ -70,12 +84,98 @@ void main() {
     expect(fixPage(_jpeg(photo)), isNull);
   });
 
-  test('leaves a dark picture with tilted lines alone', () {
+  test('leaves a picture without a paper margin alone', () {
     final picture = _text(top: .04, bottom: .02);
     for (final pixel in picture) {
-      pixel.setRgb(pixel.r * .7, pixel.g * .7, pixel.b * .7);
+      if (pixel.x < 60 || pixel.x > 740) pixel.setRgb(40, 90, 160);
     }
     expect(fixPage(_jpeg(picture)), isNull);
+  });
+
+  test('turns grey, unevenly lit paper white and keeps the writing', () {
+    final page = _text();
+    for (final pixel in page) {
+      final light = .72 + .16 * pixel.x / _width;
+      pixel.setRgb(pixel.r * light, pixel.g * light, pixel.b * light * .97);
+    }
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    for (final x in const [40, 400, 760]) {
+      expect(fixed.getPixel(x, 60).luminance, greaterThan(248));
+    }
+    expect(_inkCount(fixed), closeTo(_inkCount(_text()), 2500));
+  });
+
+  test('cuts off a strip of the neighbouring page', () {
+    final page = _column(60, 560);
+    for (var line = 150; line < 950; line += 36) {
+      for (var x = 700; x < _width - 3; x += 4) {
+        _dot(page, x, line + x % 9, 30);
+      }
+    }
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    expect(fixed.width, inInclusiveRange(570, 695));
+    expect(_inkCount(fixed), closeTo(_inkCount(_column(60, 560)), 300));
+  });
+
+  test('cuts at the page edge, but not when there are margin notes', () {
+    img.Image withEdge() {
+      final page = _column(200, 700);
+      for (var y = 0; y < _height; y++) {
+        for (var x = 100; x < 106; x++) {
+          page.setPixelRgb(x, y, 190, 190, 190);
+        }
+      }
+      return page;
+    }
+
+    final fixed = img.decodeJpg(fixPage(_jpeg(withEdge()))!)!;
+    expect(fixed.width, inInclusiveRange(685, 705));
+
+    final notes = withEdge();
+    for (var x = 30; x < 80; x += 4) {
+      _dot(notes, x, 500, 30);
+      _dot(notes, x, 530, 30);
+    }
+    final kept = fixPage(_jpeg(notes));
+    if (kept != null) {
+      expect(img.decodeJpg(kept)!.width, _width);
+      expect(_inkCount(img.decodeJpg(kept)!), closeTo(_inkCount(notes), 300));
+    }
+  });
+
+  test('never cuts along the edge of a text column', () {
+    for (final (left, right) in const [(60, 700), (100, 740), (40, 760)]) {
+      final fixed = fixPage(_jpeg(_column(left, right)));
+      if (fixed != null) expect(img.decodeJpg(fixed)!.width, _width);
+    }
+  });
+
+  test('keeps words that end at the border of a tightly cropped page', () {
+    final page = _column(60, 640);
+    for (var line = 120; line < _height - 120; line += 36) {
+      for (var x = 720; x < _width - 3; x += 4) {
+        if (line % 72 == 48) _dot(page, x, line + x % 9, 30);
+      }
+      for (var x = 640; x < 720; x += 4) {
+        if (line % 72 != 48) _dot(page, x, line + x % 9, 30);
+      }
+    }
+    final fixed = fixPage(_jpeg(page));
+    if (fixed != null) {
+      expect(_inkCount(img.decodeJpg(fixed)!), closeTo(_inkCount(page), 300));
+    }
+  });
+
+  test('clears a dark corner of the table', () {
+    final page = _text();
+    for (var y = 0; y < 70; y++) {
+      for (var x = 0; x < 90 - y; x++) {
+        page.setPixelRgb(x, y, 60, 50, 40);
+      }
+    }
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    expect(fixed.getPixel(10, 10).luminance, greaterThan(248));
+    expect(_inkCount(fixed), closeTo(_inkCount(_text()), 300));
   });
 
   test('removes a grainy strip but keeps writing next to it', () {

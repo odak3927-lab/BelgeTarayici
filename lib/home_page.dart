@@ -7,18 +7,21 @@ import 'document_store.dart';
 import 'ocr.dart';
 import 'scanner.dart';
 import 'share.dart';
+import 'text_page.dart';
 
-enum _Action { share, rename, delete }
+enum _Action { text, share, rename, delete }
 
 class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
+    required this.version,
     required this.store,
     required this.scan,
     required this.sharing,
     required this.readPage,
   });
 
+  final String version;
   final DocumentStore store;
   final ScanFunction scan;
   final Sharing sharing;
@@ -130,6 +133,19 @@ class _HomePageState extends State<HomePage> {
     await _guard(_reload, 'Taramalar okunamadı.');
   }
 
+  void _openText(ScannedDocument document) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TextPage(
+          document: document,
+          store: widget.store,
+          sharing: widget.sharing,
+          readPage: widget.readPage,
+        ),
+      ),
+    );
+  }
+
   Future<void> _rename(ScannedDocument document) async {
     final name = await showDialog<String>(
       context: context,
@@ -169,6 +185,8 @@ class _HomePageState extends State<HomePage> {
 
   void _run(_Action action, ScannedDocument document) {
     switch (action) {
+      case _Action.text:
+        _openText(document);
       case _Action.share:
         _guard(() => widget.sharing.pdf(document), 'Belge paylaşılamadı.');
       case _Action.rename:
@@ -181,7 +199,18 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Belgelerim')),
+      appBar: AppBar(
+        title: const Text('Belgelerim'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: Text(
+              'Sürüm ${widget.version}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _scanning ? null : _scan,
         icon: _fixing
@@ -258,6 +287,7 @@ class _HomePageState extends State<HomePage> {
       trailing: PopupMenuButton<_Action>(
         onSelected: (action) => _run(action, document),
         itemBuilder: (_) => const [
+          PopupMenuItem(value: _Action.text, child: Text('Metne çevir')),
           PopupMenuItem(value: _Action.share, child: Text('Paylaş')),
           PopupMenuItem(value: _Action.rename, child: Text('Yeniden adlandır')),
           PopupMenuItem(value: _Action.delete, child: Text('Sil')),
