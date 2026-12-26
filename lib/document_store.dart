@@ -40,6 +40,8 @@ class DocumentStore {
 
   static const pdfFileName = 'belge.pdf';
   static const fixedPdfFileName = 'duzgun.pdf';
+  // Raise the number when reading improves, so that old results are redone.
+  static const _textSuffix = '.metin2.txt';
   static const _metaFileName = 'bilgi.json';
   static const _pendingPrefix = '.yeni-';
 
@@ -127,7 +129,7 @@ class DocumentStore {
   }
 
   File _textFile(ScannedDocument document) =>
-      File('${p.withoutExtension(document.pdfPath)}.txt');
+      File('${p.withoutExtension(document.pdfPath)}$_textSuffix');
 
   Future<void> rename(ScannedDocument document, String name) => _writeMeta(
     document.directory,

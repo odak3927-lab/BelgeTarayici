@@ -12,6 +12,11 @@ Android telefonlar için sade bir belge tarayıcı.
 64 bit bir telefon, Android 7 veya üstü ve Google Play hizmetleri gerekir. Tarama ekranı
 [Google ML Kit](https://developers.google.com/ml-kit/vision/doc-scanner) ile çalışır.
 
+Yazıyı iki motor birlikte okur: Google ML Kit satırları bulur, Tesseract Türkçe
+sözcükleri düzeltir. `assets/tessdata/tur.traineddata` dosyası
+[tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) projesinden gelir
+(Apache 2.0).
+
 ## Geliştirme
 
 ```sh

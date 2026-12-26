@@ -18,14 +18,14 @@ Future<void> main() async {
       store: DocumentStore(Directory(p.join(documents.path, 'taramalar'))),
       scan: scanWithMlKit,
       sharing: const Sharing(),
-      readPage: readPageWithMlKit,
+      readPage: readPageOnPhone,
     ),
   );
 }
 
 /// Shown on the home screen, so that it is clear which version is installed.
 /// Must match pubspec.yaml; a test checks it.
-const appVersion = '1.3.0';
+const appVersion = '1.4.0';
 
 class BelgeTarayiciApp extends StatelessWidget {
   const BelgeTarayiciApp({
