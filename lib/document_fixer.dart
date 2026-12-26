@@ -65,6 +65,7 @@ Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
   }
   matchBrightness(images);
   livenColors(images);
+  images.forEach(sharpenCard);
   final sides = [for (final side in images) img.encodeJpg(side, quality: 95)];
   final sizes = [
     for (final image in images) cardSize(image.width, image.height),

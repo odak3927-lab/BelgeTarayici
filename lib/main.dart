@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'card_page.dart';
 import 'document_store.dart';
 import 'home_page.dart';
 import 'ocr.dart';
@@ -17,6 +18,7 @@ Future<void> main() async {
     BelgeTarayiciApp(
       store: DocumentStore(Directory(p.join(documents.path, 'taramalar'))),
       scan: scanOnPhone,
+      captureCard: captureCardOnPhone,
       sharing: const Sharing(),
       readPage: readPageOnPhone,
     ),
@@ -25,19 +27,21 @@ Future<void> main() async {
 
 /// Shown on the home screen, so that it is clear which version is installed.
 /// Must match pubspec.yaml; a test checks it.
-const appVersion = '1.6.4';
+const appVersion = '1.7.0';
 
 class BelgeTarayiciApp extends StatelessWidget {
   const BelgeTarayiciApp({
     super.key,
     required this.store,
     required this.scan,
+    required this.captureCard,
     required this.sharing,
     required this.readPage,
   });
 
   final DocumentStore store;
   final ScanFunction scan;
+  final CaptureCardFunction captureCard;
   final Sharing sharing;
   final ReadPageFunction readPage;
 
@@ -61,6 +65,7 @@ class BelgeTarayiciApp extends StatelessWidget {
         version: appVersion,
         store: store,
         scan: scan,
+        captureCard: captureCard,
         sharing: sharing,
         readPage: readPage,
       ),

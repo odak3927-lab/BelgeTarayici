@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'card_page.dart';
 import 'document_page.dart';
 import 'document_store.dart';
 import 'ocr.dart';
@@ -30,6 +31,7 @@ class HomePage extends StatefulWidget {
     required this.version,
     required this.store,
     required this.scan,
+    required this.captureCard,
     required this.sharing,
     required this.readPage,
   });
@@ -37,6 +39,7 @@ class HomePage extends StatefulWidget {
   final String version;
   final DocumentStore store;
   final ScanFunction scan;
+  final CaptureCardFunction captureCard;
   final Sharing sharing;
   final ReadPageFunction readPage;
 
@@ -117,6 +120,9 @@ class _HomePageState extends State<HomePage> {
 
   /// The front and, if the user wants, the back of a card.
   Future<ScanResult?> _captureCard() async {
+    final shots = await widget.captureCard(context);
+    if (shots == null) return null;
+    if (!shots.otherScanner) return (pdfPath: null, pagePaths: shots.paths);
     final front = await _capture(ScanKind.cardSide);
     if (front == null) return null;
     while (mounted) {

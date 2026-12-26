@@ -249,6 +249,8 @@ void main() {
     livenColors(sides);
     final red = sides[0].getPixel(200, 200);
     expect(red.r - red.g, greaterThan(90));
+    // Stronger, but not darker: a dark red looks dull.
+    expect(red.r, greaterThan(165));
     expect(sides[1].getPixel(200, 200).r, red.r);
     expect(sides[0].getPixel(500, 150).luminance, lessThan(60));
     final front = sides[0].getPixel(5, 5), back = sides[1].getPixel(5, 5);
@@ -257,6 +259,28 @@ void main() {
     // Grey stays grey, and the paler side stays the paler one.
     expect(back.r - back.b, lessThan(8));
     expect(back.luminance, greaterThan(front.luminance));
+  });
+
+  test('makes print crisper and leaves noise alone', () {
+    final card = img.Image(width: 856, height: 540)
+      ..clear(img.ColorRgb8(200, 200, 200));
+    card.setPixelRgb(100, 100, 203, 203, 203);
+    // A blurred dark line.
+    for (final (i, grey) in [170, 110, 60, 110, 170].indexed) {
+      img.drawLine(
+        card,
+        x1: 400 + i,
+        y1: 50,
+        x2: 400 + i,
+        y2: 490,
+        color: img.ColorRgb8(grey, grey, grey),
+      );
+    }
+    sharpenCard(card);
+    expect(card.getPixel(402, 300).r, lessThan(60));
+    expect(card.getPixel(100, 100).r, 203);
+    // No light rim.
+    expect(card.getPixel(398, 300).r, lessThanOrEqualTo(203));
   });
 
   test('leaves other shapes alone', () {

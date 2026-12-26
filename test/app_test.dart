@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:belge_tarayici/card_page.dart';
 import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/main.dart';
 import 'package:belge_tarayici/scanner.dart';
@@ -118,11 +119,16 @@ void main() {
     problem = null;
   });
 
-  Future<void> start(WidgetTester tester, ScanFunction scan) async {
+  Future<void> start(
+    WidgetTester tester,
+    ScanFunction scan, {
+    CardShots? card = (paths: const [], otherScanner: true),
+  }) async {
     await tester.pumpWidget(
       BelgeTarayiciApp(
         store: store,
         scan: scan,
+        captureCard: (_) async => card,
         sharing: sharing,
         readPage: (path) async {
           readPages.add(path);
@@ -175,6 +181,19 @@ void main() {
       ['/1.jpg', '/3.jpg'],
     ]);
     expect(find.text('Kimlik 1'), findsOneWidget);
+  });
+
+  testWidgets('saves a card taken with the framed camera', (tester) async {
+    await start(
+      tester,
+      (kind) async => throw StateError('$kind'),
+      card: (paths: ['/on.jpg', '/arka.jpg'], otherScanner: false),
+    );
+    await tester.tap(find.text('Kimlik'));
+    await tester.pumpAndSettle();
+    expect(store.cards, [
+      ['/on.jpg', '/arka.jpg'],
+    ]);
   });
 
   testWidgets('a card can have only a front', (tester) async {

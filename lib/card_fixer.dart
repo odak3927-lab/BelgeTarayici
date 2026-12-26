@@ -64,7 +64,7 @@ img.Image? straightenCard(img.Image image) {
   if (best == null) return _level(image, small);
 
   // Slightly inside, so that no line of the table stays.
-  const inside = 1.5;
+  const inside = 3.5;
   double grown(double depth) => depth == 0 ? 0 : depth + inside;
   final [top, bottom, left, right] = best;
   img.Point corner(
@@ -89,7 +89,7 @@ img.Image? straightenCard(img.Image image) {
 
   final width =
       ((w - (left.from + left.to + right.from + right.to) / 2) * scale).round();
-  return _warp(
+  return cutOut(
     image,
     [
       corner(top, left, r: false, b: false),
@@ -111,7 +111,7 @@ img.Image? _level(img.Image image, img.Image small) {
     w / 2 + x * w / 2 - y * h / 2 * slope,
     h / 2 + y * h / 2 + x * w / 2 * slope,
   );
-  return _warp(
+  return cutOut(
     image,
     [corner(-1, -1), corner(1, -1), corner(-1, 1), corner(1, 1)],
     w,
@@ -223,28 +223,99 @@ void livenColors(List<img.Image> sides) {
   for (var i = 0; i < 256; i++) {
     final t = ((i - dark) * gain / 255).clamp(0.0, 1.0);
     // A gentle S: darker shadows, lighter ground.
-    curve[i] = 255 * (t + .35 * t * (1 - t) * (2 * t - 1));
+    curve[i] = 255 * (t + .25 * t * (1 - t) * (2 * t - 1));
   }
 
   for (final side in sides) {
     for (final pixel in side) {
-      final r = pixel.r, g = pixel.g, b = pixel.b;
+      // Every colour on its own, which takes the grey veil off. Changing only
+      // the brightness would turn a pale red into a dark and dull one.
+      final r = curve[pixel.r.toInt()];
+      final g = curve[pixel.g.toInt()];
+      final b = curve[pixel.b.toInt()];
       final grey = .299 * r + .587 * g + .114 * b;
-      final to = curve[grey.round().clamp(0, 255)];
       final high = math.max(r, math.max(g, b)) - grey;
       final low = grey - math.min(r, math.min(g, b));
-      // Strong colours need less help than pale ones.
-      var strength = gain * (1.4 - .4 * math.min(1, (high + low) / 160));
+      var strength = 1.3;
       // Never past the ends, which would change the hue.
-      if (high * strength > 255 - to) strength = (255 - to) / high;
-      if (low * strength > to) strength = to / low;
+      if (high * strength > 255 - grey) {
+        strength = math.max(1, (255 - grey) / high);
+      }
+      if (low * strength > grey) strength = math.max(1, grey / low);
       pixel.setRgb(
-        to + (r - grey) * strength,
-        to + (g - grey) * strength,
-        to + (b - grey) * strength,
+        (grey + (r - grey) * strength).round().clamp(0, 255),
+        (grey + (g - grey) * strength).round().clamp(0, 255),
+        (grey + (b - grey) * strength).round().clamp(0, 255),
       );
     }
   }
+}
+
+/// Makes print and fine lines crisper. Noise is left as it is, and no light rim
+/// appears around letters.
+void sharpenCard(img.Image card) {
+  final w = card.width, h = card.height;
+  final light = Float32List(w * h);
+  var at = 0;
+  for (final pixel in card) {
+    light[at++] = pixel.luminance.toDouble();
+  }
+  // Blur in the size of the print: about a tenth of a millimetre.
+  final reach = math.max(1, (w / 85.6 * .1).round());
+  final soft = _blur(_blur(light, w, h, reach), w, h, reach);
+
+  double change(int x, int y) {
+    final i = y * w + x;
+    final detail = light[i] - soft[i];
+    final size = detail.abs();
+    if (size < 4) return 0;
+    var low = 255.0, high = 0.0;
+    for (var dy = -reach; dy <= reach; dy += reach) {
+      final row = (y + dy).clamp(0, h - 1) * w;
+      for (var dx = -reach; dx <= reach; dx += reach) {
+        final near = light[row + (x + dx).clamp(0, w - 1)];
+        if (near < low) low = near;
+        if (near > high) high = near;
+      }
+    }
+    final wanted = light[i] + detail * 1.4 * math.min(1, (size - 4) / 6);
+    return wanted.clamp(low - 10, high + 3) - light[i];
+  }
+
+  for (final pixel in card) {
+    final by = change(pixel.x, pixel.y);
+    if (by == 0) continue;
+    pixel.setRgb(
+      (pixel.r + by).round().clamp(0, 255),
+      (pixel.g + by).round().clamp(0, 255),
+      (pixel.b + by).round().clamp(0, 255),
+    );
+  }
+}
+
+/// The mean of the square around every pixel.
+Float32List _blur(Float32List from, int w, int h, int reach) {
+  final size = 2 * reach + 1;
+  void line(Float32List source, Float32List to, int start, int step, int n) {
+    var sum = 0.0;
+    double value(int i) => source[start + i.clamp(0, n - 1) * step];
+    for (var i = -reach; i <= reach; i++) {
+      sum += value(i);
+    }
+    for (var i = 0; i < n; i++) {
+      to[start + i * step] = sum / size;
+      sum += value(i + reach + 1) - value(i - reach);
+    }
+  }
+
+  final across = Float32List(w * h), out = Float32List(w * h);
+  for (var y = 0; y < h; y++) {
+    line(from, across, y * w, 1, w);
+  }
+  for (var x = 0; x < w; x++) {
+    line(across, out, x, w, h);
+  }
+  return out;
 }
 
 /// The brightness that a tenth of the image exceeds.
@@ -265,22 +336,74 @@ double _lightLevel(img.Image image) {
   return 0;
 }
 
-/// Stretches the area between four [corners] to a full image. Cubic, because
-/// a simpler mix of pixels blurs small print.
-img.Image _warp(
+/// Where the camera sees each place of a flat card with these four corners.
+class CardView {
+  /// In the order top left, top right, bottom left, bottom right.
+  factory CardView(List<img.Point> corners) {
+    final [a, b, c, d] = [
+      for (final corner in corners) (corner.x.toDouble(), corner.y.toDouble()),
+    ];
+    final (ax, ay) = a;
+    final (bx, by) = b;
+    final (cx, cy) = c;
+    final (dx, dy) = d;
+    final sx = ax - bx + dx - cx, sy = ay - by + dy - cy;
+    final divisor = (bx - dx) * (cy - dy) - (by - dy) * (cx - dx);
+    final g = (sx * (cy - dy) - sy * (cx - dx)) / divisor;
+    final h = ((bx - dx) * sy - (by - dy) * sx) / divisor;
+    return CardView._(
+      ax,
+      ay,
+      bx - ax + g * bx,
+      by - ay + g * by,
+      cx - ax + h * cx,
+      cy - ay + h * cy,
+      g,
+      h,
+    );
+  }
+
+  const CardView._(
+    this._x,
+    this._y,
+    this._ux,
+    this._uy,
+    this._vx,
+    this._vy,
+    this._g,
+    this._h,
+  );
+
+  final double _x, _y, _ux, _uy, _vx, _vy, _g, _h;
+
+  /// [u] goes from the left to the right side of the card, [v] from the top to
+  /// the bottom; both from 0 to 1.
+  ({double x, double y}) at(double u, double v) {
+    final depth = _g * u + _h * v + 1;
+    return (
+      x: (_ux * u + _vx * v + _x) / depth,
+      y: (_uy * u + _vy * v + _y) / depth,
+    );
+  }
+}
+
+/// Turns the area between four [corners] into a full image, as if the camera had
+/// been straight above it. They are given in the order top left, top right,
+/// bottom left, bottom right. A [strip] around the area, given as a part of the
+/// area's width, comes along.
+///
+/// Cubic, because a simpler mix of pixels blurs small print.
+img.Image cutOut(
   img.Image image,
   List<img.Point> corners,
   int width,
-  int height,
-) {
+  int height, {
+  double strip = 0,
+}) {
   final source = image
       .convert(format: img.Format.uint8, numChannels: 3)
       .getBytes(order: img.ChannelOrder.rgb);
   final w = image.width, h = image.height;
-  final [tl, tr, bl, br] = [
-    for (final corner in corners)
-      (x: corner.x.toDouble(), y: corner.y.toDouble()),
-  ];
   final out = Uint8List(width * height * 3);
   final wx = Float64List(4), wy = Float64List(4);
   void weights(Float64List to, double t) {
@@ -290,15 +413,16 @@ img.Image _warp(
     to[3] = (.5 * t - .5) * t * t;
   }
 
+  final view = CardView(corners);
+  final stripDown = strip * width / height;
   var target = 0;
   for (var y = 0; y < height; y++) {
-    final v = y / (height - 1);
-    final leftX = tl.x + (bl.x - tl.x) * v, leftY = tl.y + (bl.y - tl.y) * v;
-    final rightX = tr.x + (br.x - tr.x) * v, rightY = tr.y + (br.y - tr.y) * v;
+    final v = y / (height - 1) * (1 + 2 * stripDown) - stripDown;
     for (var x = 0; x < width; x++) {
-      final u = x / (width - 1);
-      final sx = leftX + (rightX - leftX) * u;
-      final sy = leftY + (rightY - leftY) * u;
+      final u = x / (width - 1) * (1 + 2 * strip) - strip;
+      final seen = view.at(u, v);
+      final sx = seen.x.clamp(0.0, w - 1.0);
+      final sy = seen.y.clamp(0.0, h - 1.0);
       final x0 = sx.floor(), y0 = sy.floor();
       weights(wx, sx - x0);
       weights(wy, sy - y0);
