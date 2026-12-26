@@ -139,6 +139,31 @@ void main() {
     expect(placeInFrame(card(.95), place), CardPlace.inPlace);
   });
 
+  test('a black band near the edge is not taken for the edge', () {
+    // The red above the band is just as light as the table.
+    final photo = img.Image(width: 1200, height: 1600)
+      ..clear(img.ColorRgb8(127, 91, 70));
+    const left = 120, top = 497, wide = 960, high = 605;
+    void area(int from, int to, img.Color color) => img.fillRect(
+      photo,
+      x1: left,
+      y1: top + from,
+      x2: left + wide - 1,
+      y2: top + to - 1,
+      color: color,
+    );
+    area(0, high, img.ColorRgb8(200, 62, 30));
+    area(52, 175, img.ColorRgb8(30, 28, 30));
+    area(175, high, img.ColorRgb8(235, 130, 60));
+    final card = cutCard(photo, frame);
+    final x = card.width ~/ 2;
+    // Nearly a tenth of the height is above the band.
+    final above = card.getPixel(x, (card.height * .05).round());
+    expect(above.r, greaterThan(150));
+    expect(card.getPixel(x, (card.height * .1).round()).r, lessThan(60));
+    expect(card.getPixel(x, card.height - 4).r, greaterThan(150));
+  });
+
   test('a photo taken at an angle becomes a straight card', () {
     final card = cutCard(scene(tilt: 24, turn: 2, width: 1200).photo, frame);
     expect(card.width / card.height, closeTo(cardRatio, .02));

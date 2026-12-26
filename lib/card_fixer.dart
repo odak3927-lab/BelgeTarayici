@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -287,7 +288,10 @@ void evenLight(img.Image card) {
 /// The lightest part of a card is mostly white and its darkest print black, but
 /// either may be coloured. So only a pale tint that both of them have is taken
 /// for the colour of the lamp.
-void balanceColors(img.Image card) {
+///
+/// Returns how much each colour was strengthened, or null when the card has no
+/// light and black parts to judge by.
+List<double>? balanceColors(img.Image card) {
   final samples = <(double, double, double, double)>[];
   for (var y = 0; y < 180; y++) {
     for (var x = 0; x < 285; x++) {
@@ -322,7 +326,7 @@ void balanceColors(img.Image card) {
 
   final ground = samples[samples.length * 3 ~/ 4].$1;
   final darkest = samples[samples.length ~/ 200].$1;
-  if (darkest > ground * .45) return;
+  if (darkest > ground * .45) return null;
   // Without the very lightest, which may be a reflection.
   final light = tint(
     samples.sublist(samples.length * 95 ~/ 100, samples.length * 99 ~/ 100),
@@ -336,8 +340,8 @@ void balanceColors(img.Image card) {
       return high - low < math.max(14, high * .45);
     }),
   );
-  if (light == null || dark == null) return;
-  if (light.reduce(math.max) - light.reduce(math.min) > .45) return;
+  if (light == null || dark == null) return null;
+  if (light.reduce(math.max) - light.reduce(math.min) > .45) return null;
 
   final gains = [
     for (var c = 0; c < 3; c++)
@@ -348,7 +352,12 @@ void balanceColors(img.Image card) {
         return 1 / (1 + both.clamp(-.2, .2));
       }(),
   ];
-  // The brightness stays the same.
+  return _strengthen(card, gains);
+}
+
+/// Multiplies the colours by [gains], but keeps the brightness. Returns what
+/// each colour was really multiplied by.
+List<double> _strengthen(img.Image card, List<double> gains) {
   final change = .299 * gains[0] + .587 * gains[1] + .114 * gains[2];
   final curves = [
     for (final gain in gains)
@@ -358,6 +367,103 @@ void balanceColors(img.Image card) {
   for (var i = 0; i < data.length; i++) {
     data[i] = curves[i % 3][data[i]];
   }
+  return [for (final gain in gains) gain / change];
+}
+
+/// Gives sides that [balanceColors] could not judge the colours they have in
+/// the light of one that it could.
+///
+/// The camera guesses the colour of the light anew for every photo, and a large
+/// orange area makes it turn white blue. The table looks the same beside both
+/// sides, so the difference in [tables], its red, green and blue, shows how
+/// differently the camera guessed. [balanced] is what [balanceColors] returned.
+void matchTables(
+  List<img.Image> sides,
+  List<List<int>?> tables,
+  List<List<double>?> balanced,
+) {
+  final known = [
+    for (var i = 0; i < sides.length; i++)
+      if (tables[i] != null && balanced[i] != null) i,
+  ];
+  if (known.isEmpty) return;
+  final sure = known.first;
+  for (final (i, side) in sides.indexed) {
+    final table = tables[i];
+    if (table == null || balanced[i] != null) continue;
+    final wanted = [
+      for (var c = 0; c < 3; c++)
+        tables[sure]![c] * balanced[sure]![c] / table[c],
+    ];
+    final mean = (wanted[0] + wanted[1] + wanted[2]) / 3;
+    final light = _lightTint(side);
+    // Only as far as it makes the lightest part of the card whiter.
+    _strengthen(side, [
+      for (var c = 0; c < 3; c++)
+        () {
+          final gain = (wanted[c] / mean).clamp(.8, 1.25);
+          final white = 1 / light[c];
+          if ((gain - 1) * (white - 1) <= 0) return 1.0;
+          return gain > 1 ? math.min(gain, white) : math.max(gain, white);
+        }(),
+    ]);
+  }
+}
+
+/// How much stronger each colour is than the average, in the lightest part.
+List<double> _lightTint(img.Image card) {
+  final samples = <(int, int, int)>[];
+  final data = _pixels(card);
+  // Every so many pixels, in steps that do not follow the rows.
+  for (var i = 0; i + 2 < data.length; i += 3 * 37) {
+    samples.add((data[i], data[i + 1], data[i + 2]));
+  }
+  int light((int, int, int) s) => s.$1 * 299 + s.$2 * 587 + s.$3 * 114;
+  samples.sort((a, b) => light(a).compareTo(light(b)));
+  var r = 0.0, g = 0.0, b = 0.0;
+  for (final (red, green, blue) in samples.sublist(
+    samples.length * 95 ~/ 100,
+    math.max(samples.length * 99 ~/ 100, samples.length * 95 ~/ 100 + 1),
+  )) {
+    r += red;
+    g += green;
+    b += blue;
+  }
+  final mean = math.max(1, (r + g + b) / 3);
+  return [
+    for (final value in [r, g, b]) math.max(.01, value / mean),
+  ];
+}
+
+const _tableMark = 'masa ';
+
+/// Notes the colour of the table in a JPEG file, as a comment that other
+/// programs ignore.
+Uint8List withTable(Uint8List jpeg, List<int> table) {
+  final note = ascii.encode('$_tableMark${table.join(' ')}');
+  return Uint8List.fromList([
+    ...jpeg.take(2),
+    0xff,
+    0xfe,
+    (note.length + 2) >> 8,
+    (note.length + 2) & 255,
+    ...note,
+    ...jpeg.skip(2),
+  ]);
+}
+
+/// The colour that [withTable] noted, or null.
+List<int>? tableIn(Uint8List jpeg) {
+  if (jpeg.length < 6 || jpeg[2] != 0xff || jpeg[3] != 0xfe) return null;
+  final end = 4 + (jpeg[4] << 8) + jpeg[5];
+  if (end > jpeg.length) return null;
+  final note = String.fromCharCodes(jpeg, 6, end);
+  if (!note.startsWith(_tableMark)) return null;
+  final table = [
+    for (final part in note.substring(_tableMark.length).split(' '))
+      ?int.tryParse(part),
+  ];
+  return table.length == 3 && table.every((c) => c > 0) ? table : null;
 }
 
 double _dot(List<double> a, List<double> b) {

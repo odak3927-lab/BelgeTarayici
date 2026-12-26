@@ -107,9 +107,15 @@ typedef _Side = ({_Place place, RawPicture picture, RawPicture print});
 Future<List<_Side>> _layOut(List<String> paths, List<RawPicture>? scans) async {
   const gap = 10.0;
   // The sides are worked on at the same time, each on its own processor core.
-  final images = await Future.wait([
+  final read = await Future.wait([
     for (final (i, path) in paths.indexed) _readSide(path, scans?[i]),
   ]);
+  final images = [for (final side in read) side.image];
+  matchTables(
+    images,
+    [for (final side in read) side.table],
+    [for (final side in read) side.balanced],
+  );
   matchBrightness(images);
   livenColors(images);
   final sizes = [
@@ -138,18 +144,19 @@ Future<List<_Side>> _layOut(List<String> paths, List<RawPicture>? scans) async {
   ]);
 }
 
-Future<img.Image> _readSide(String path, RawPicture? raw) =>
-    Isolate.run(() async {
-      final scan = raw == null
-          ? img.decodeJpg(await File(path).readAsBytes())!
-          : _fromRaw(raw);
-      // The app's own camera has cut the card out along its edges already.
-      final isCut = scan.height == (scan.width / cardRatio).round();
-      final side = isCut ? scan : straightenCard(scan) ?? scan;
-      evenLight(side);
-      balanceColors(side);
-      return side;
-    });
+Future<({img.Image image, List<int>? table, List<double>? balanced})> _readSide(
+  String path,
+  RawPicture? raw,
+) => Isolate.run(() async {
+  final file = await File(path).readAsBytes();
+  final scan = raw == null ? img.decodeJpg(file)! : _fromRaw(raw);
+  // The app's own camera has cut the card out along its edges already.
+  final isCut = scan.height == (scan.width / cardRatio).round();
+  final side = isCut ? scan : straightenCard(scan) ?? scan;
+  evenLight(side);
+  final balanced = balanceColors(side);
+  return (image: side, table: tableIn(file), balanced: balanced);
+});
 
 Future<_Side> _finishSide(img.Image side, _Place place) => Isolate.run(() {
   sharpenCard(side);

@@ -401,4 +401,63 @@ void main() {
       expect(fast.rgba[at + 2], closeTo(pixel.b, 2));
     }
   });
+
+  test('a side without black gets the colours of the other side', () {
+    // The camera made this side, and the table beside it, too blue.
+    final front = img.Image(width: 400, height: 252)
+      ..clear(img.ColorRgb8(190, 212, 235));
+    img.fillRect(
+      front,
+      x1: 40,
+      y1: 40,
+      x2: 160,
+      y2: 200,
+      color: img.ColorRgb8(10, 25, 60),
+    );
+    final back = img.Image(width: 400, height: 252)
+      ..clear(img.ColorRgb8(230, 230, 230));
+    img.fillRect(
+      back,
+      x1: 0,
+      y1: 30,
+      x2: 399,
+      y2: 90,
+      color: img.ColorRgb8(20, 20, 20),
+    );
+    final balanced = [balanceColors(front), balanceColors(back)];
+    expect(balanced.first, isNull);
+    expect(balanced.last, isNotNull);
+
+    // Without a difference in the table, the card itself is pale blue.
+    matchTables(
+      [front, back],
+      [
+        [120, 100, 80],
+        [120, 100, 80],
+      ],
+      balanced,
+    );
+    expect(front.getPixel(300, 200).b, 235);
+
+    matchTables(
+      [front, back],
+      [
+        [120, 112, 104],
+        [140, 114, 93],
+      ],
+      balanced,
+    );
+    final white = front.getPixel(300, 200);
+    expect(white.b - white.r, lessThan(16));
+    expect(white.b, greaterThanOrEqualTo(white.r));
+    expect(back.getPixel(300, 200).b, 230);
+  });
+
+  test('the colour of the table stays with the picture', () {
+    final jpeg = img.encodeJpg(img.Image(width: 20, height: 12));
+    expect(tableIn(jpeg), isNull);
+    final noted = withTable(jpeg, [140, 114, 93]);
+    expect(tableIn(noted), [140, 114, 93]);
+    expect(img.decodeJpg(noted)!.width, 20);
+  });
 }

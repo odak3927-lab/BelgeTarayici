@@ -140,7 +140,7 @@ Corners? findCard(GreyImage image, math.Rectangle<double> frame) {
           );
           final up = corners.topLeft.distanceTo(corners.topRight);
           final down = corners.bottomLeft.distanceTo(corners.bottomRight);
-          final shape = _unlikeCard(corners, image);
+          final shape = _unlikeCard(corners, image.width, image.height);
           if (shape > .16) continue;
           final score =
               t.strength +
@@ -166,12 +166,10 @@ Corners? findCard(GreyImage image, math.Rectangle<double> frame) {
 /// From an angle a card looks like an uneven quadrilateral. With the angle of
 /// view of a phone's main camera, its true proportions and right angles can be
 /// worked out from the corners.
-double _unlikeCard(Corners corners, GreyImage image) {
-  final focal = .77 * math.max(image.width, image.height);
-  (double, double) seen(math.Point<double> corner) => (
-    (corner.x - image.width / 2) / focal,
-    (corner.y - image.height / 2) / focal,
-  );
+double _unlikeCard(Corners corners, int width, int height) {
+  final focal = .77 * math.max(width, height);
+  (double, double) seen(math.Point<double> corner) =>
+      ((corner.x - width / 2) / focal, (corner.y - height / 2) / focal);
   final (ax, ay) = seen(corners.topLeft);
   final (bx, by) = seen(corners.topRight);
   final (cx, cy) = seen(corners.bottomLeft);
@@ -407,7 +405,7 @@ img.Image cutCard(img.Image photo, CardFrame frame) {
   );
   final rough = roughCorners(grey, frame, photo.height / smallHeight);
   final view = CardView(rough);
-  final corners = exactCorners(rough, (x, y) {
+  final corners = exactCorners(rough, photo.width, photo.height, (x, y) {
     final at = view.at(x / _wide, y / _high);
     final pixel = photo.getPixel(
       at.x.round().clamp(0, photo.width - 1),
@@ -456,10 +454,14 @@ List<img.Point> roughCorners(GreyImage grey, CardFrame frame, double scale) {
 }
 
 // The unit of length around a card: a thousandth of its width.
-const _wide = 1000, _high = 631, _reach = 50;
+const _wide = 1000, _high = 631;
+
+/// How far from the rough edge the exact one is looked for. Further outwards,
+/// because a stripe on the card can look like its edge.
+const _outward = 130, _inward = 110;
 
 /// How far around the card [exactCorners] looks, in thousandths of its width.
-const _around = 60;
+const _around = _outward + 10;
 
 /// The card with some of the table around it, one pixel for each thousandth of
 /// its width: what has to be cut out of the photo for [exactCornersIn].
@@ -486,10 +488,46 @@ const _around = 60;
   );
 }
 
-/// [exactCorners] from the red, green, blue and alpha of the [surroundings].
-List<img.Point> exactCornersIn(Uint8List rgba, List<img.Point> corners) {
+/// The usual red, green and blue of the table around the card in the
+/// [surroundings], or null when it is too dark or too bright to tell.
+List<int>? tableColour(Uint8List rgba) {
   const width = _wide + 2 * _around, height = _high + 2 * _around;
-  return exactCorners(corners, (x, y) {
+  const strip = 40;
+  final counts = [for (var c = 0; c < 3; c++) Int32List(256)];
+  var count = 0;
+  for (var y = 0; y < height; y += 3) {
+    final whole = y < strip || y >= height - strip;
+    for (var x = 0; x < width; x += 3) {
+      if (!whole && x >= strip && x < width - strip) continue;
+      final i = (y * width + x) * 4;
+      for (var c = 0; c < 3; c++) {
+        counts[c][rgba[i + c]]++;
+      }
+      count++;
+    }
+  }
+  final table = [
+    for (final values in counts)
+      () {
+        var value = 0;
+        for (var seen = values[0]; seen * 2 < count; seen += values[value]) {
+          value++;
+        }
+        return value;
+      }(),
+  ];
+  return table.every((c) => c > 24 && c < 245) ? table : null;
+}
+
+/// [exactCorners] from the red, green, blue and alpha of the [surroundings].
+List<img.Point> exactCornersIn(
+  Uint8List rgba,
+  List<img.Point> corners,
+  int photoWidth,
+  int photoHeight,
+) {
+  const width = _wide + 2 * _around, height = _high + 2 * _around;
+  return exactCorners(corners, photoWidth, photoHeight, (x, y) {
     final column = (x.round() + _around).clamp(0, width - 1);
     final row = (y.round() + _around).clamp(0, height - 1);
     final i = (row * width + column) * 4;
@@ -500,20 +538,30 @@ List<img.Point> exactCornersIn(Uint8List rgba, List<img.Point> corners) {
 /// Moves roughly known [corners] to where the edges of the card really are, by
 /// looking closely and in colour. An edge that cannot be seen stays. [seen]
 /// gives the red, green and blue at a place in thousandths of the card's width.
+///
+/// Stripes and tables have straight edges too. As in [findCard], the four edges
+/// together must have the proportions of a card in a photo of [photoWidth] by
+/// [photoHeight].
 List<img.Point> exactCorners(
   List<img.Point> corners,
+  int photoWidth,
+  int photoHeight,
   (int, int, int) Function(double x, double y) seen,
 ) {
-  const wide = _wide, high = _high, reach = _reach;
+  const wide = _wide, high = _high;
   final view = CardView(corners);
-  final top = _exactEdge(wide, reach, (a, d) => seen(a, d));
-  final bottom = _exactEdge(wide, reach, (a, d) => seen(a, high - d));
-  final left = _exactEdge(high, reach, (a, d) => seen(d, a));
-  final right = _exactEdge(high, reach, (a, d) => seen(wide - d, a));
+  final top = _exactEdges(wide, (a, d) => seen(a, d));
+  final bottom = _exactEdges(wide, (a, d) => seen(a, high - d));
+  final left = _exactEdges(high, (a, d) => seen(d, a));
+  final right = _exactEdges(high, (a, d) => seen(wide - d, a));
 
-  // Slightly inside, so that no line of the table stays.
-  const inside = 2.0;
-  img.Point corner(_Line row, _Line column, {bool r = false, bool b = false}) {
+  math.Point<double> corner(
+    _Line row,
+    _Line column,
+    double inside, {
+    bool r = false,
+    bool b = false,
+  }) {
     var x = 0.0, y = 0.0;
     for (var i = 0; i < 3; i++) {
       final dx = column.at(y / high) + inside;
@@ -522,26 +570,63 @@ List<img.Point> exactCorners(
       y = b ? high - dy : dy;
     }
     final at = view.at(x / wide, y / high);
-    return img.Point(at.x, at.y);
+    return math.Point(at.x, at.y);
   }
 
+  Corners card(_Line t, _Line b, _Line l, _Line r, double inside) => (
+    topLeft: corner(t, l, inside),
+    topRight: corner(t, r, inside, r: true),
+    bottomLeft: corner(b, l, inside, b: true),
+    bottomRight: corner(b, r, inside, r: true, b: true),
+  );
+
+  // Rather the outer one of two similar edges: the card, not its print.
+  double worth(_Line line) => line.strength - (line.from + line.to) / 2 * .003;
+
+  var best = (top.first, bottom.first, left.first, right.first);
+  var bestScore = double.negativeInfinity;
+  for (final t in top) {
+    for (final b in bottom) {
+      for (final l in left) {
+        for (final r in right) {
+          final shape = _unlikeCard(
+            card(t, b, l, r, 0),
+            photoWidth,
+            photoHeight,
+          );
+          final score = worth(t) + worth(b) + worth(l) + worth(r) - shape * 10;
+          if (score > bestScore) {
+            best = (t, b, l, r);
+            bestScore = score;
+          }
+        }
+      }
+    }
+  }
+
+  // Slightly inside, so that no line of the table stays.
+  final (t, b, l, r) = best;
+  final found = card(t, b, l, r, 2);
   return [
-    corner(top, left),
-    corner(top, right, r: true),
-    corner(bottom, left, b: true),
-    corner(bottom, right, r: true, b: true),
+    for (final corner in [
+      found.topLeft,
+      found.topRight,
+      found.bottomLeft,
+      found.bottomRight,
+    ])
+      img.Point(corner.x, corner.y),
   ];
 }
 
-/// The clearest straight edge within [reach] of one side of the card, in
-/// distance inwards from that side; 0 when there is none.
-_Line _exactEdge(
+/// The clearest straight edges near one side of the card, in distance inwards
+/// from that side, with a strength from 0 to 1. The side as it is comes last,
+/// for when nothing is seen.
+List<_Line> _exactEdges(
   int length,
-  int reach,
   (int, int, int) Function(double along, double depth) at,
 ) {
   const samples = 60, near = 4;
-  final depths = 2 * reach + 1;
+  const depths = _outward + _inward + 1;
   double part(int s) => .08 + .84 * s / (samples - 1);
   // For every place along the side and every depth, how much each colour
   // changes from outside to inside.
@@ -554,7 +639,7 @@ _Line _exactEdge(
       for (var c = 0; c < 3; c++) Float64List(depths + 2 * near + 1),
     ];
     for (var i = 0; i < depths + 2 * near; i++) {
-      final (r, g, b) = at(length * part(s), (i - near - reach).toDouble());
+      final (r, g, b) = at(length * part(s), (i - near - _outward).toDouble());
       sums[0][i + 1] = sums[0][i] + r;
       sums[1][i + 1] = sums[1][i] + g;
       sums[2][i + 1] = sums[2][i] + b;
@@ -564,45 +649,61 @@ _Line _exactEdge(
         final i = d + near;
         final inner = sums[c][i + near + 1] - sums[c][i + 1];
         final outer = sums[c][i] - sums[c][i - near];
-        // Limited, so that a few letters do not outweigh a faint long edge.
-        changes[c][s][d] = ((inner - outer) / near).clamp(-25.0, 25.0);
+        changes[c][s][d] = (inner - outer) / near;
       }
     }
   }
 
-  double strength(double from, double to) {
+  // Limited, so that a few letters do not outweigh a faint long edge. But then
+  // a clear edge is equally strong a little beside itself.
+  double strength(double from, double to, {double limit = 25, int step = 1}) {
     var best = 0.0;
     for (final change in changes) {
       var sum = 0.0;
-      for (var s = 0; s < samples; s++) {
-        final depth = (from + (to - from) * part(s) + reach).round();
-        sum += change[s][depth.clamp(0, depths - 1)];
+      for (var s = 0; s < samples; s += step) {
+        final depth = (from + (to - from) * part(s) + _outward + .5).toInt();
+        final value = change[s][depth.clamp(0, depths - 1)];
+        sum += value > limit ? limit : (value < -limit ? -limit : value);
       }
-      best = math.max(best, sum.abs() / samples);
+      best = math.max(best, sum.abs() / samples * step);
     }
     return best;
   }
 
-  var from = 0.0, to = 0.0, best = 0.0;
-  void look(double f, double t) {
-    if (f.abs() > reach || t.abs() > reach) return;
-    final found = strength(f, t);
-    // Rather the outer one of two similar edges: the card, not its print.
-    final value = found * (1 - (f + t) / 2 / reach * .3);
-    if (value > best) (from, to, best) = (f, t, value);
-  }
-
-  for (var f = -reach; f <= reach; f += 2) {
-    for (var t = -reach; t <= reach; t += 2) {
-      look(f.toDouble(), t.toDouble());
+  final all = <_Line>[];
+  for (var f = -_outward; f <= _inward; f += 2) {
+    final last = math.min(_inward, f + 50);
+    for (var t = math.max(-_outward, f - 50); t <= last; t += 2) {
+      final found = strength(f.toDouble(), t.toDouble(), step: 3);
+      if (found >= 3) all.add(_Line(f.toDouble(), t.toDouble(), found));
     }
   }
-  if (best < 3) return const _Line(0, 0, 0);
-  final (f, t) = (from, to);
-  for (var a = -2.0; a <= 2; a += .5) {
-    for (var b = -2.0; b <= 2; b += .5) {
-      look(f + a, t + b);
+  all.sort((a, b) => b.strength.compareTo(a.strength));
+  // The clearest of every group of neighbours, then to half a unit.
+  final apart = <_Line>[];
+  for (final line in all) {
+    if (apart.length == 8) break;
+    if (apart.any(
+      (other) => (other.from + other.to - line.from - line.to).abs() < 16,
+    )) {
+      continue;
     }
+    apart.add(line);
   }
-  return _Line(from, to, best);
+  return [
+    for (final line in apart)
+      () {
+        var best = const _Line(0, 0, 0);
+        for (var a = -5.0; a <= 5; a += .5) {
+          for (var b = -5.0; b <= 5; b += .5) {
+            final f = line.from + a, t = line.to + b;
+            final found = strength(f, t, limit: 100, step: 2);
+            if (found > best.strength) best = _Line(f, t, found);
+          }
+        }
+        // From a certain clearness on, edges are equally good.
+        return _Line(best.from, best.to, math.min(1, line.strength / 12));
+      }(),
+    const _Line(0, 0, 0),
+  ];
 }

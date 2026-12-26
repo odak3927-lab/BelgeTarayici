@@ -118,7 +118,10 @@ Future<void> _cutOnPhone(String path, CardFrame frame, String out) async {
     final rough = await Isolate.run(() => roughCorners(small, frame, scale));
     final around = surroundings(rough);
     final seen = await photo.flat(around.corners, around.width, around.height);
-    final corners = await Isolate.run(() => exactCornersIn(seen, rough));
+    final (wide, high) = (photo.width, photo.height);
+    final corners = await Isolate.run(
+      () => exactCornersIn(seen, rough, wide, high),
+    );
 
     // Only the part with the card, exactly as it is in the photo: Android's own
     // way of bending a picture blurs small print a little.
@@ -146,6 +149,11 @@ Future<void> _cutOnPhone(String path, CardFrame frame, String out) async {
       (width / cardRatio).round(),
     );
     await writeOnPhone(card, out);
+    final table = tableColour(seen);
+    if (table != null) {
+      final file = File(out);
+      await file.writeAsBytes(withTable(await file.readAsBytes(), table));
+    }
   } finally {
     await photo.close();
   }
