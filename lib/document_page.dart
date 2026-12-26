@@ -28,6 +28,24 @@ class DocumentPage extends StatefulWidget {
 
 class _DocumentPageState extends State<DocumentPage> {
   late ScannedDocument _document = widget.document;
+  final _zoom = TransformationController();
+  bool _zoomedIn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _zoom.addListener(() {
+      if (!_zoomedIn && _zoom.value.getMaxScaleOnAxis() > 1.3) {
+        setState(() => _zoomedIn = true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _zoom.dispose();
+    super.dispose();
+  }
 
   Future<void> _guard(Future<void> Function() action, String message) async {
     final messenger = ScaffoldMessenger.of(context);
@@ -103,25 +121,83 @@ class _DocumentPageState extends State<DocumentPage> {
         icon: const Icon(Icons.text_snippet_outlined),
         label: const Text('Metne çevir'),
       ),
-      body: InteractiveViewer(
-        maxScale: 5,
-        child: ListView.separated(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-          itemCount: pages.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 12),
-          itemBuilder: (_, index) => Image.file(
-            File(pages[index]),
-            semanticLabel: 'Sayfa ${index + 1}',
-            // Sharp enough to zoom without loading the full camera picture.
-            // A card is only a part of its page and needs more.
-            cacheWidth: pages.length == 1 ? 4000 : 2000,
-            errorBuilder: (_, _, _) => const SizedBox(
-              height: 160,
-              child: Center(child: Text('Bu sayfa gösterilemiyor.')),
+      body: pages.isEmpty
+          ? const Center(child: Text('Bu belgenin sayfaları bulunamadı.'))
+          : InteractiveViewer(
+              transformationController: _zoom,
+              maxScale: 5,
+              child: ListView.separated(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
+                itemCount: pages.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 12),
+                itemBuilder: (_, index) => _PageImage(
+                  key: ValueKey(pages[index]),
+                  path: pages[index],
+                  label: 'Sayfa ${index + 1}',
+                  // Many sharp pages at once would need too much memory.
+                  sharp: _zoomedIn && pages.length == 1,
+                ),
+              ),
             ),
+    );
+  }
+}
+
+/// One page, as sharp as the zoom needs.
+///
+/// Some phones draw nothing at all, without an error, when a picture is too
+/// large for their graphics chip. So a moderate size is always there, and the
+/// sharp one only covers it.
+class _PageImage extends StatelessWidget {
+  const _PageImage({
+    super.key,
+    required this.path,
+    required this.label,
+    required this.sharp,
+  });
+
+  final String path;
+  final String label;
+  final bool sharp;
+
+  ImageProvider _image(int width, int height) => ResizeImage(
+    FileImage(File(path)),
+    width: width,
+    height: height,
+    policy: ResizeImagePolicy.fit,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Image(
+          image: _image(2000, 2900),
+          semanticLabel: label,
+          width: double.infinity,
+          fit: BoxFit.fitWidth,
+          frameBuilder: (_, child, frame, _) => frame == null
+              ? const SizedBox(
+                  height: 160,
+                  child: Center(child: Text('Sayfa açılıyor…')),
+                )
+              : child,
+          errorBuilder: (_, _, _) => const SizedBox(
+            height: 160,
+            child: Center(child: Text('Bu sayfa gösterilemiyor.')),
           ),
         ),
-      ),
+        if (sharp)
+          Positioned.fill(
+            child: Image(
+              // The largest side that every current phone can draw.
+              image: _image(4096, 4096),
+              fit: BoxFit.fill,
+              excludeFromSemantics: true,
+              errorBuilder: (_, _, _) => const SizedBox.shrink(),
+            ),
+          ),
+      ],
     );
   }
 }

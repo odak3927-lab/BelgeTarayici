@@ -6,6 +6,7 @@ import 'package:belge_tarayici/scanner.dart';
 import 'package:belge_tarayici/share.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 
 /// Keeps documents in memory, because widget tests cannot wait for real files.
@@ -267,6 +268,58 @@ void main() {
     await start(tester, twoPages);
     await choose(tester, 'Metne çevir');
     expect(find.text('yazı /1.jpg'), findsOneWidget);
+  });
+
+  testWidgets('shows a page, and a sharper one after zooming in', (
+    tester,
+  ) async {
+    final folder = Directory.systemTemp.createTempSync('sayfa_test');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final file = File('${folder.path}/1.jpg')
+      ..writeAsBytesSync(
+        img.encodeJpg(img.Image(width: 372, height: 526)..clear()),
+      );
+    await store.add(pdfPath: '/a.pdf', pagePaths: [file.path]);
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    final page = find.descendant(
+      of: find.byType(InteractiveViewer),
+      matching: find.byType(Image),
+    );
+    expect(page, findsOneWidget);
+    expect(find.text('Sayfa açılıyor…'), findsOneWidget);
+    // Reading the file takes real time, and each step needs a frame.
+    for (var i = 0; i < 40 && tester.getSize(page).height < 300; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('Sayfa açılıyor…'), findsNothing);
+    expect(tester.getSize(page).height, greaterThan(300));
+
+    final center = tester.getCenter(find.byType(InteractiveViewer));
+    final one = await tester.startGesture(center - const Offset(20, 0));
+    final two = await tester.startGesture(center + const Offset(20, 0));
+    await one.moveBy(const Offset(-80, 0));
+    await two.moveBy(const Offset(80, 0));
+    await one.moveBy(const Offset(-40, 0));
+    await two.moveBy(const Offset(40, 0));
+    await one.up();
+    await two.up();
+    await tester.pump();
+    expect(page, findsNWidgets(2));
+  });
+
+  testWidgets('says when a page cannot be shown', (tester) async {
+    await store.add(pdfPath: '/a.pdf', pagePaths: []);
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('sayfaları bulunamadı'), findsOneWidget);
   });
 
   testWidgets('shares the pages as pictures', (tester) async {
