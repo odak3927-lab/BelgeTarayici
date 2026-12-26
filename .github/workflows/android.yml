@@ -29,8 +29,8 @@ jobs:
       - run: flutter analyze
       - run: flutter test
       - run: flutter build apk --release --target-platform android-arm,android-arm64
-      # Signed with a throwaway key. The copy that people install is signed
-      # again with the app's own key, which is never in this repository.
+      # Signed with a throwaway debug key, so it only proves that the app builds.
+      # It cannot update an installed copy.
       - uses: actions/upload-artifact@v4
         with:
           name: belge-tarayici-apk

@@ -17,3 +17,13 @@ flutter pub get
 flutter test
 flutter run
 ```
+
+## Yayın için derleme
+
+Güncellemelerin telefondaki uygulamanın üzerine kurulabilmesi için her sürüm aynı
+anahtarla imzalanmalıdır. Anahtar bu depoda durmaz. `android/key.properties`
+dosyasına `storeFile`, `storePassword`, `keyAlias` ve `keyPassword` yazılır, sonra:
+
+```sh
+flutter build apk --release --target-platform android-arm,android-arm64
+```
