@@ -1,7 +1,11 @@
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
+
+/// Pixels as Android keeps them: red, green, blue and alpha.
+typedef RawPicture = ({int width, int height, Uint8List rgba});
 
 /// Length by width of identity cards, driving licences and bank cards.
 const cardRatio = 85.6 / 53.98;
@@ -253,7 +257,7 @@ void evenLight(img.Image card) {
 
   // The light at the brighter end is the right one, unless it is a hot spot.
   final aim = low + (high - low) * .65;
-  final data = card.getBytes(order: img.ChannelOrder.rgb);
+  final data = _pixels(card);
   final across = Float64List(w * 2);
   for (var x = 0; x < w; x++) {
     final u = x / (w - 1) * 2 - 1;
@@ -285,11 +289,11 @@ void evenLight(img.Image card) {
 /// for the colour of the lamp.
 void balanceColors(img.Image card) {
   final samples = <(double, double, double, double)>[];
-  for (var y = 0; y < 270; y++) {
-    for (var x = 0; x < 428; x++) {
+  for (var y = 0; y < 180; y++) {
+    for (var x = 0; x < 285; x++) {
       final pixel = card.getPixel(
-        ((x + .5) * card.width / 428).floor(),
-        ((y + .5) * card.height / 270).floor(),
+        ((x + .5) * card.width / 285).floor(),
+        ((y + .5) * card.height / 180).floor(),
       );
       samples.add((
         pixel.luminance.toDouble(),
@@ -311,7 +315,7 @@ void balanceColors(img.Image card) {
       b += blue;
       count++;
     }
-    if (count < 60) return null;
+    if (count < 30) return null;
     final mean = (r + g + b) / 3;
     return mean < 1 ? null : [r / mean, g / mean, b / mean];
   }
@@ -350,12 +354,9 @@ void balanceColors(img.Image card) {
     for (final gain in gains)
       [for (var i = 0; i < 256; i++) (i * gain / change).round().clamp(0, 255)],
   ];
-  for (final pixel in card) {
-    pixel.setRgb(
-      curves[0][pixel.r.toInt()],
-      curves[1][pixel.g.toInt()],
-      curves[2][pixel.b.toInt()],
-    );
+  final data = _pixels(card);
+  for (var i = 0; i < data.length; i++) {
+    data[i] = curves[i % 3][data[i]];
   }
 }
 
@@ -392,12 +393,9 @@ void matchBrightness(List<img.Image> sides) {
   for (final (i, side) in sides.indexed) {
     final gain = (target / math.max(1, light[i])).clamp(.92, 1.08);
     if ((gain - 1).abs() < .02) continue;
-    for (final pixel in side) {
-      pixel.setRgb(
-        math.min(255, pixel.r * gain),
-        math.min(255, pixel.g * gain),
-        math.min(255, pixel.b * gain),
-      );
+    final data = _pixels(side);
+    for (var j = 0; j < data.length; j++) {
+      data[j] = math.min(255, data[j] * gain).round();
     }
   }
 }
@@ -448,95 +446,121 @@ void livenColors(List<img.Image> sides) {
     curve[i] = (255 * (t + .12 * t * (1 - t) * (2 * t - 1))).round();
   }
 
+  // Changing every colour on its own takes the grey veil off, but pushes orange
+  // towards red. Changing all three alike keeps the hue, but leaves pale
+  // colours dull. Halfway comes closest to the real card.
+  final scales = Float64List(256);
+  for (var i = 0; i < 256; i++) {
+    scales[i] = curve[i] / math.max(1, i);
+  }
   for (final side in sides) {
-    for (final pixel in side) {
-      // Changing every colour on its own takes the grey veil off, but pushes
-      // orange towards red. Changing all three alike keeps the hue, but
-      // leaves pale colours dull. Halfway comes closest to the real card.
-      final r = pixel.r.toInt(), g = pixel.g.toInt(), b = pixel.b.toInt();
-      final strongest = math.max(r, math.max(g, b));
-      final scale = curve[strongest] / math.max(1, strongest);
-      final red = (curve[r] + r * scale) / 2;
-      final green = (curve[g] + g * scale) / 2;
-      final blue = (curve[b] + b * scale) / 2;
+    final data = _pixels(side);
+    for (var i = 0; i < data.length; i += 3) {
+      final r = data[i], g = data[i + 1], b = data[i + 2];
+      final strongest = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      final scale = scales[strongest];
+      var red = (curve[r] + r * scale) / 2;
+      var green = (curve[g] + g * scale) / 2;
+      var blue = (curve[b] + b * scale) / 2;
       // White still looks a little grey next to white paper. Only light places
       // without a strong colour are lifted, and never up to the limit.
       final weakest = math.min(red, math.min(green, blue));
-      final most = math.max(red, math.max(green, blue));
-      final part = ((weakest - 150) / 50).clamp(0.0, 1.0);
-      final lift = 1 + (246 / math.max(1, most) - 1).clamp(0.0, .1) * part;
-      pixel.setRgb(
-        (red * lift).round().clamp(0, 255),
-        (green * lift).round().clamp(0, 255),
-        (blue * lift).round().clamp(0, 255),
-      );
+      if (weakest > 150) {
+        final most = math.max(red, math.max(green, blue));
+        final part = math.min(1.0, (weakest - 150) / 50);
+        final lift = 1 + (246 / most - 1).clamp(0.0, .1) * part;
+        red *= lift;
+        green *= lift;
+        blue *= lift;
+      }
+      data[i] = math.min(255, red.round());
+      data[i + 1] = math.min(255, green.round());
+      data[i + 2] = math.min(255, blue.round());
     }
   }
+}
+
+/// The red, green and blue of every pixel, one after the other. Much faster to
+/// go through than the pixels of the image, and changes show in the image.
+Uint8List _pixels(img.Image image) {
+  assert(image.numChannels == 3 && image.format == img.Format.uint8);
+  return image.getBytes(order: img.ChannelOrder.rgb);
 }
 
 /// Makes print and fine lines crisper. Noise is left as it is, and no light rim
 /// appears around letters.
 void sharpenCard(img.Image card) {
   final w = card.width, h = card.height;
-  final light = Float32List(w * h);
-  var at = 0;
-  for (final pixel in card) {
-    light[at++] = pixel.luminance.toDouble();
+  final data = _pixels(card);
+  // In sixteenths of a step of brightness.
+  final light = Int32List(w * h);
+  for (var i = 0, j = 0; i < light.length; i++, j += 3) {
+    light[i] = (data[j] * 77 + data[j + 1] * 150 + data[j + 2] * 29) >> 4;
   }
+  const unit = 16.0;
   // Blur in the size of the print: about a tenth of a millimetre.
   final reach = math.max(1, (w / 85.6 * .1).round());
   final soft = _blur(_blur(light, w, h, reach), w, h, reach);
 
-  double change(int x, int y) {
-    final i = y * w + x;
-    final detail = light[i] - soft[i];
-    final size = detail.abs();
-    if (size < 4) return 0;
-    var low = 255.0, high = 0.0;
-    for (var dy = -reach; dy <= reach; dy += reach) {
-      final row = (y + dy).clamp(0, h - 1) * w;
-      for (var dx = -reach; dx <= reach; dx += reach) {
-        final near = light[row + (x + dx).clamp(0, w - 1)];
-        if (near < low) low = near;
-        if (near > high) high = near;
+  for (var y = 0, i = 0; y < h; y++) {
+    final here = y * w;
+    final above = math.max(0, y - reach) * w;
+    final below = math.min(h - 1, y + reach) * w;
+    for (var x = 0; x < w; x++, i++) {
+      final detail = light[i] - soft[i];
+      if (detail < 4 * unit && detail > -4 * unit) continue;
+      final left = math.max(0, x - reach), right = math.min(w - 1, x + reach);
+      var low = 255 * 16, high = 0;
+      for (final row in [above, here, below]) {
+        for (final column in [left, x, right]) {
+          final near = light[row + column];
+          if (near < low) low = near;
+          if (near > high) high = near;
+        }
+      }
+      final part = math.min(1.0, (detail.abs() / unit - 4) / 6);
+      final wanted = light[i] + detail * 1.4 * part;
+      final by =
+          (wanted.clamp(low - 10 * unit, high + 3 * unit) - light[i]) / unit;
+      for (var c = i * 3; c < i * 3 + 3; c++) {
+        data[c] = (data[c] + by).round().clamp(0, 255);
       }
     }
-    final wanted = light[i] + detail * 1.4 * math.min(1, (size - 4) / 6);
-    return wanted.clamp(low - 10, high + 3) - light[i];
-  }
-
-  for (final pixel in card) {
-    final by = change(pixel.x, pixel.y);
-    if (by == 0) continue;
-    pixel.setRgb(
-      (pixel.r + by).round().clamp(0, 255),
-      (pixel.g + by).round().clamp(0, 255),
-      (pixel.b + by).round().clamp(0, 255),
-    );
   }
 }
 
 /// The mean of the square around every pixel.
-Float32List _blur(Float32List from, int w, int h, int reach) {
-  final size = 2 * reach + 1;
-  void line(Float32List source, Float32List to, int start, int step, int n) {
-    var sum = 0.0;
-    double value(int i) => source[start + i.clamp(0, n - 1) * step];
-    for (var i = -reach; i <= reach; i++) {
-      sum += value(i);
-    }
-    for (var i = 0; i < n; i++) {
-      to[start + i * step] = sum / size;
-      sum += value(i + reach + 1) - value(i - reach);
-    }
-  }
-
-  final across = Float32List(w * h), out = Float32List(w * h);
+Int32List _blur(Int32List from, int w, int h, int reach) {
+  final across = Int32List(w * h), out = Int32List(w * h);
   for (var y = 0; y < h; y++) {
-    line(from, across, y * w, 1, w);
+    final row = y * w, end = row + w - 1;
+    var sum = from[row] * reach;
+    for (var x = 0; x <= reach; x++) {
+      sum += from[math.min(end, row + x)];
+    }
+    for (var i = row; i <= end; i++) {
+      across[i] = sum;
+      sum +=
+          from[math.min(end, i + reach + 1)] - from[math.max(row, i - reach)];
+    }
   }
-  for (var x = 0; x < w; x++) {
-    line(across, out, x, w, h);
+  // Row by row, because going down one column after the other is slow.
+  final sums = Int32List(w);
+  for (var y = -reach; y <= reach; y++) {
+    final row = y.clamp(0, h - 1) * w;
+    for (var x = 0; x < w; x++) {
+      sums[x] += across[row + x];
+    }
+  }
+  final area = (2 * reach + 1) * (2 * reach + 1);
+  for (var y = 0; y < h; y++) {
+    final row = y * w;
+    final next = math.min(h - 1, y + reach + 1) * w;
+    final gone = math.max(0, y - reach) * w;
+    for (var x = 0; x < w; x++) {
+      out[row + x] = sums[x] ~/ area;
+      sums[x] += across[next + x] - across[gone + x];
+    }
   }
   return out;
 }
@@ -671,6 +695,127 @@ img.Image cutOut(
     bytes: out.buffer,
     numChannels: 3,
   );
+}
+
+/// Like [cutOut], for pixels that come from Android. Much faster: the rows are
+/// shared out among several processor cores.
+Future<RawPicture> cutOutRaw(
+  RawPicture from,
+  List<img.Point> corners,
+  int width,
+  int height,
+) async {
+  const shares = 4;
+  final parts = await Future.wait([
+    for (var i = 0; i < shares; i++)
+      Isolate.run(
+        () => _cutRows(
+          from,
+          CardView(corners),
+          width,
+          height,
+          height * i ~/ shares,
+          height * (i + 1) ~/ shares,
+        ),
+      ),
+  ]);
+  final all = BytesBuilder(copy: false);
+  parts.forEach(all.add);
+  return (width: width, height: height, rgba: all.takeBytes());
+}
+
+/// The weights of four pixels in a row, for 256 places between the middle two,
+/// in parts of 2048. Whole numbers are much faster here.
+final _cubic = () {
+  final all = Int32List(256 * 4);
+  for (var i = 0; i < 256; i++) {
+    final t = i / 256;
+    all[i * 4] = ((((-.5 * t + 1) * t - .5) * t) * 2048).round();
+    all[i * 4 + 2] = ((((-1.5 * t + 2) * t + .5) * t) * 2048).round();
+    all[i * 4 + 3] = (((.5 * t - .5) * t * t) * 2048).round();
+    all[i * 4 + 1] = 2048 - all[i * 4] - all[i * 4 + 2] - all[i * 4 + 3];
+  }
+  return all;
+}();
+
+Uint8List _cutRows(
+  RawPicture from,
+  CardView view,
+  int width,
+  int height,
+  int first,
+  int end,
+) {
+  final source = from.rgba, w = from.width, h = from.height;
+  final cubic = _cubic;
+  final out = Uint8List((end - first) * width * 4);
+  final right = (w - 1) * 256, bottom = (h - 1) * 256;
+  var target = 0;
+  for (var y = first; y < end; y++) {
+    // Along a row, these three grow evenly.
+    final v = y / (height - 1), step = 1 / (width - 1);
+    var across = (view._vx * v + view._x) * 256;
+    var down = (view._vy * v + view._y) * 256;
+    var depth = view._h * v + 1;
+    final acrossStep = view._ux * step * 256;
+    final downStep = view._uy * step * 256;
+    final depthStep = view._g * step;
+    for (var x = 0; x < width; x++) {
+      var sx = across ~/ depth, sy = down ~/ depth;
+      across += acrossStep;
+      down += downStep;
+      depth += depthStep;
+      if (sx < 0) sx = 0;
+      if (sx > right) sx = right;
+      if (sy < 0) sy = 0;
+      if (sy > bottom) sy = bottom;
+      final column = sx >> 8, line = sy >> 8;
+      final wx = (sx & 255) * 4, wy = (sy & 255) * 4;
+      final w0 = cubic[wx], w1 = cubic[wx + 1];
+      final w2 = cubic[wx + 2], w3 = cubic[wx + 3];
+      // Beyond the last pixel, that pixel is repeated.
+      final c1 = column * 4;
+      final c0 = column > 0 ? c1 - 4 : c1;
+      final c2 = column < w - 1 ? c1 + 4 : c1;
+      final c3 = column < w - 2 ? c2 + 4 : c2;
+      var r = 1 << 21, g = 1 << 21, b = 1 << 21;
+      for (var j = 0; j < 4; j++) {
+        var from = line + j - 1;
+        if (from < 0) from = 0;
+        if (from >= h) from = h - 1;
+        final row = from * w * 4;
+        final a0 = row + c0, a1 = row + c1, a2 = row + c2, a3 = row + c3;
+        final share = cubic[wy + j];
+        r +=
+            share *
+            (source[a0] * w0 +
+                source[a1] * w1 +
+                source[a2] * w2 +
+                source[a3] * w3);
+        g +=
+            share *
+            (source[a0 + 1] * w0 +
+                source[a1 + 1] * w1 +
+                source[a2 + 1] * w2 +
+                source[a3 + 1] * w3);
+        b +=
+            share *
+            (source[a0 + 2] * w0 +
+                source[a1 + 2] * w1 +
+                source[a2 + 2] * w2 +
+                source[a3 + 2] * w3);
+      }
+      r >>= 22;
+      g >>= 22;
+      b >>= 22;
+      out[target] = r < 0 ? 0 : (r > 255 ? 255 : r);
+      out[target + 1] = g < 0 ? 0 : (g > 255 ? 255 : g);
+      out[target + 2] = b < 0 ? 0 : (b > 255 ? 255 : b);
+      out[target + 3] = 255;
+      target += 4;
+    }
+  }
+  return out;
 }
 
 /// A straight edge near one side of the image: its distance from that side at

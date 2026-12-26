@@ -1,14 +1,15 @@
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'card_fixer.dart';
 import 'page_fixer.dart';
+import 'phone_images.dart';
 
 /// The corrected pages and a PDF made from them.
 typedef FixedPages = ({List<Uint8List> pages, Uint8List pdf});
@@ -52,21 +53,65 @@ Future<Uint8List> _pdfOf(List<Uint8List> pages) {
 /// Puts the sides of a card close together on one A4 page, at the size they
 /// have in reality, so that a print looks like a photocopy. The colours stay
 /// as they were scanned.
-Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
-  // As dense as fits in 4096 pixels, the most that a phone can show at once.
-  // The PDF holds the sides themselves, which are denser.
-  const width = 210.0, height = 297.0, dotsPerMm = 350 / 25.4;
+Future<FixedPages> layOutCard(List<String> paths) async {
+  // Reading and writing pictures takes longest, so Android does it if it can.
+  List<RawPicture>? scans;
+  try {
+    scans = await Future.wait(paths.map(decodeOnPhone));
+  } catch (error) {
+    debugPrint('Slow way for reading the card: $error');
+  }
+  final cards = scans;
+  final sides = await Isolate.run(() => _layOut(paths, cards));
+  ({List<Uint8List> sides, Uint8List page}) written;
+  try {
+    written = await composeOnPhone(
+      width: _dots(_pageWidth),
+      height: _dots(_pageHeight),
+      sides: [for (final side in sides) side.picture],
+      prints: [
+        for (final side in sides)
+          (
+            picture: side.print,
+            left: _dots(side.place.left),
+            top: _dots(side.place.top),
+          ),
+      ],
+    );
+  } catch (error) {
+    debugPrint('Slow way for writing the card: $error');
+    written = await Isolate.run(() => _compose(sides));
+  }
+  final places = [for (final side in sides) side.place];
+  final pdf = await Isolate.run(() => _cardPdf(written.sides, places));
+  return (pages: [written.page], pdf: pdf);
+}
+
+// An A4 page in millimetres. As dense as fits in 4096 pixels, the most that a
+// phone can show at once. The PDF holds the sides themselves, which are denser.
+const _pageWidth = 210.0, _pageHeight = 297.0, _dotsPerMm = 350 / 25.4;
+int _dots(double mm) => (mm * _dotsPerMm).round();
+
+/// Where a side goes on the page, in millimetres.
+typedef _Place = ({
+  double left,
+  double top,
+  double width,
+  double height,
+  double radius,
+});
+
+/// A finished side, and a copy of it in the size of the page image.
+typedef _Side = ({_Place place, RawPicture picture, RawPicture print});
+
+Future<List<_Side>> _layOut(List<String> paths, List<RawPicture>? scans) async {
   const gap = 10.0;
   // The sides are worked on at the same time, each on its own processor core.
   final images = await Future.wait([
-    for (final path in paths) Isolate.run(() => _readSide(path)),
+    for (final (i, path) in paths.indexed) _readSide(path, scans?[i]),
   ]);
   matchBrightness(images);
   livenColors(images);
-  final finished = await Future.wait([
-    for (final image in images) _finishSide(image, dotsPerMm),
-  ]);
-  final sides = [for (final side in finished) side.jpeg];
   final sizes = [
     for (final image in images) cardSize(image.width, image.height),
   ];
@@ -74,23 +119,72 @@ Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
       sizes.fold(0.0, (sum, size) => sum + size.height) +
       gap * (sizes.length - 1);
   // A little above the middle, where a photocopy usually has them.
-  var top = (height - together) * .4;
-  final places = <({double left, double top})>[];
-  for (final size in sizes) {
-    places.add((left: (width - size.width) / 2, top: top));
+  var top = (_pageHeight - together) * .4;
+  final places = <_Place>[];
+  for (final (i, size) in sizes.indexed) {
+    places.add((
+      left: (_pageWidth - size.width) / 2,
+      top: top,
+      width: size.width,
+      height: size.height,
+      radius: looksLikeCard(images[i].width, images[i].height)
+          ? _cornerRadius
+          : 0,
+    ));
     top += size.height + gap;
   }
-  int dots(double mm) => (mm * dotsPerMm).round();
+  return Future.wait([
+    for (final (i, image) in images.indexed) _finishSide(image, places[i]),
+  ]);
+}
 
-  final page = img.Image(width: dots(width), height: dots(height))
+Future<img.Image> _readSide(String path, RawPicture? raw) =>
+    Isolate.run(() async {
+      final scan = raw == null
+          ? img.decodeJpg(await File(path).readAsBytes())!
+          : _fromRaw(raw);
+      // The app's own camera has cut the card out along its edges already.
+      final isCut = scan.height == (scan.width / cardRatio).round();
+      final side = isCut ? scan : straightenCard(scan) ?? scan;
+      evenLight(side);
+      balanceColors(side);
+      return side;
+    });
+
+Future<_Side> _finishSide(img.Image side, _Place place) => Isolate.run(() {
+  sharpenCard(side);
+  final target = _dots(place.width);
+  final print = img.copyResize(
+    side,
+    width: target,
+    height: _dots(place.height),
+    interpolation: side.width > target
+        ? img.Interpolation.average
+        : img.Interpolation.cubic,
+  );
+  if (place.radius > 0) _whitenCorners(print, _dots(place.radius));
+  return (place: place, picture: _toRaw(side), print: _toRaw(print));
+});
+
+/// What Android does in [composeOnPhone].
+({List<Uint8List> sides, Uint8List page}) _compose(List<_Side> sides) {
+  final page = img.Image(width: _dots(_pageWidth), height: _dots(_pageHeight))
     ..clear(img.ColorRgb8(255, 255, 255));
-  for (final (i, side) in finished.indexed) {
-    _paste(page, side.print, dots(places[i].left), dots(places[i].top));
+  for (final side in sides) {
+    final left = _dots(side.place.left), top = _dots(side.place.top);
+    _paste(page, _fromRaw(side.print), left, top);
   }
+  return (
+    sides: [
+      for (final side in sides)
+        img.encodeJpg(_fromRaw(side.picture), quality: 95),
+    ],
+    page: img.encodeJpg(page, quality: 92),
+  );
+}
 
-  double radius(int i) => looksLikeCard(images[i].width, images[i].height)
-      ? _cornerRadius * PdfPageFormat.mm
-      : 0;
+Future<Uint8List> _cardPdf(List<Uint8List> sides, List<_Place> places) {
+  const mm = PdfPageFormat.mm;
   final pdf = pw.Document()
     ..addPage(
       pw.Page(
@@ -100,15 +194,15 @@ Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
           children: [
             for (final (i, side) in sides.indexed)
               pw.Positioned(
-                left: places[i].left * PdfPageFormat.mm,
-                top: places[i].top * PdfPageFormat.mm,
+                left: places[i].left * mm,
+                top: places[i].top * mm,
                 child: pw.ClipRRect(
-                  horizontalRadius: radius(i),
-                  verticalRadius: radius(i),
+                  horizontalRadius: places[i].radius * mm,
+                  verticalRadius: places[i].radius * mm,
                   child: pw.Image(
                     pw.MemoryImage(side),
-                    width: sizes[i].width * PdfPageFormat.mm,
-                    height: sizes[i].height * PdfPageFormat.mm,
+                    width: places[i].width * mm,
+                    height: places[i].height * mm,
                     fit: pw.BoxFit.fill,
                   ),
                 ),
@@ -117,38 +211,36 @@ Future<FixedPages> layOutCard(List<String> paths) => Isolate.run(() async {
         ),
       ),
     );
-  return (pages: [img.encodeJpg(page, quality: 92)], pdf: await pdf.save());
-});
-
-Future<img.Image> _readSide(String path) async {
-  final scan = img.decodeJpg(await File(path).readAsBytes())!;
-  final side = straightenCard(scan) ?? scan;
-  evenLight(side);
-  balanceColors(side);
-  return side;
+  return pdf.save();
 }
 
-/// The sharpened side for the PDF, and a copy in the size of the page image.
-Future<({Uint8List jpeg, img.Image print})> _finishSide(
-  img.Image side,
-  double dotsPerMm,
-) => Isolate.run(() {
-  sharpenCard(side);
-  final size = cardSize(side.width, side.height);
-  final target = (size.width * dotsPerMm).round();
-  final print = img.copyResize(
-    side,
-    width: target,
-    height: (size.height * dotsPerMm).round(),
-    interpolation: side.width > target
-        ? img.Interpolation.average
-        : img.Interpolation.cubic,
-  );
-  if (looksLikeCard(side.width, side.height)) {
-    _whitenCorners(print, (_cornerRadius * dotsPerMm).round());
+img.Image _fromRaw(RawPicture raw) {
+  final from = raw.rgba;
+  final to = Uint8List(raw.width * raw.height * 3);
+  for (var i = 0, j = 0; j < to.length; i += 4, j += 3) {
+    to[j] = from[i];
+    to[j + 1] = from[i + 1];
+    to[j + 2] = from[i + 2];
   }
-  return (jpeg: img.encodeJpg(side, quality: 95), print: print);
-});
+  return img.Image.fromBytes(
+    width: raw.width,
+    height: raw.height,
+    bytes: to.buffer,
+    numChannels: 3,
+  );
+}
+
+RawPicture _toRaw(img.Image image) {
+  final from = image.getBytes(order: img.ChannelOrder.rgb);
+  final to = Uint8List(image.width * image.height * 4);
+  for (var i = 0, j = 0; j < from.length; i += 4, j += 3) {
+    to[i] = from[j];
+    to[i + 1] = from[j + 1];
+    to[i + 2] = from[j + 2];
+    to[i + 3] = 255;
+  }
+  return (width: image.width, height: image.height, rgba: to);
+}
 
 /// Copies [image] onto [page] row by row, much faster than blending it in.
 void _paste(img.Image page, img.Image image, int left, int top) {

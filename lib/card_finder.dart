@@ -391,12 +391,11 @@ _Line _centred(
 /// Cuts the card out of a photo along its edges, as if seen from straight above.
 /// Without visible edges, the area of the frame is taken.
 img.Image cutCard(img.Image photo, CardFrame frame) {
-  final area = frame.on(photo.width, photo.height);
-  final scale = area.width / 420;
+  final smallHeight = smallHeightFor(frame);
   final small = img.copyResize(
     photo,
-    width: (photo.width / scale).round(),
-    height: (photo.height / scale).round(),
+    width: (photo.width / photo.height * smallHeight).round(),
+    height: smallHeight,
     interpolation: img.Interpolation.average,
   );
   final grey = GreyImage(
@@ -406,7 +405,37 @@ img.Image cutCard(img.Image photo, CardFrame frame) {
     small.width,
     small.height,
   );
-  final place = frame.on(small.width, small.height);
+  final rough = roughCorners(grey, frame, photo.height / smallHeight);
+  final view = CardView(rough);
+  final corners = exactCorners(rough, (x, y) {
+    final at = view.at(x / _wide, y / _high);
+    final pixel = photo.getPixel(
+      at.x.round().clamp(0, photo.width - 1),
+      at.y.round().clamp(0, photo.height - 1),
+    );
+    return (pixel.r.toInt(), pixel.g.toInt(), pixel.b.toInt());
+  });
+  final target = cutWidth(rough);
+  return cutOut(photo, corners, target, (target / cardRatio).round());
+}
+
+/// How high the small copy of a photo is in which the card is looked for.
+int smallHeightFor(CardFrame frame) => (420 / frame.width).round();
+
+/// How wide the cut out card becomes. Enough for 500 dots per inch; more only
+/// makes everything slower.
+int cutWidth(List<img.Point> corners) {
+  double side(int a, int b) => math.sqrt(
+    math.pow(corners[a].x - corners[b].x, 2) +
+        math.pow(corners[a].y - corners[b].y, 2),
+  );
+  return math.min(1700, (side(0, 1) + side(2, 3)) / 2).round();
+}
+
+/// About where the corners of the card are in a photo that is [scale] times as
+/// large as [grey], in the order of [CardView].
+List<img.Point> roughCorners(GreyImage grey, CardFrame frame, double scale) {
+  final place = frame.on(grey.width, grey.height);
   final card =
       findCard(grey, place) ??
       (
@@ -415,12 +444,7 @@ img.Image cutCard(img.Image photo, CardFrame frame) {
         bottomLeft: place.bottomLeft,
         bottomRight: place.bottomRight,
       );
-  final width =
-      (card.topLeft.distanceTo(card.topRight) +
-          card.bottomLeft.distanceTo(card.bottomRight)) /
-      2 *
-      scale;
-  final corners = _exactCorners(photo, [
+  return [
     for (final corner in [
       card.topLeft,
       card.topRight,
@@ -428,27 +452,60 @@ img.Image cutCard(img.Image photo, CardFrame frame) {
       card.bottomRight,
     ])
       img.Point(corner.x * scale, corner.y * scale),
-  ]);
-  // Enough for 500 dots per inch; more only makes everything slower.
-  final target = math.min(1700, width).round();
-  return cutOut(photo, corners, target, (target / cardRatio).round());
+  ];
+}
+
+// The unit of length around a card: a thousandth of its width.
+const _wide = 1000, _high = 631, _reach = 50;
+
+/// How far around the card [exactCorners] looks, in thousandths of its width.
+const _around = 60;
+
+/// The card with some of the table around it, one pixel for each thousandth of
+/// its width: what has to be cut out of the photo for [exactCornersIn].
+({List<img.Point> corners, int width, int height}) surroundings(
+  List<img.Point> corners,
+) {
+  final view = CardView(corners);
+  img.Point at(int x, int y) {
+    final seen = view.at(x / _wide, y / _high);
+    return img.Point(seen.x, seen.y);
+  }
+
+  const width = _wide + 2 * _around, height = _high + 2 * _around;
+  const right = width - 1 - _around, bottom = height - 1 - _around;
+  return (
+    corners: [
+      at(-_around, -_around),
+      at(right, -_around),
+      at(-_around, bottom),
+      at(right, bottom),
+    ],
+    width: width,
+    height: height,
+  );
+}
+
+/// [exactCorners] from the red, green, blue and alpha of the [surroundings].
+List<img.Point> exactCornersIn(Uint8List rgba, List<img.Point> corners) {
+  const width = _wide + 2 * _around, height = _high + 2 * _around;
+  return exactCorners(corners, (x, y) {
+    final column = (x.round() + _around).clamp(0, width - 1);
+    final row = (y.round() + _around).clamp(0, height - 1);
+    final i = (row * width + column) * 4;
+    return (rgba[i], rgba[i + 1], rgba[i + 2]);
+  });
 }
 
 /// Moves roughly known [corners] to where the edges of the card really are, by
-/// looking at the full photo in colour. An edge that cannot be seen stays.
-List<img.Point> _exactCorners(img.Image photo, List<img.Point> corners) {
-  // The unit of length: a thousandth of the card's width.
-  const wide = 1000, high = 631, reach = 50;
+/// looking closely and in colour. An edge that cannot be seen stays. [seen]
+/// gives the red, green and blue at a place in thousandths of the card's width.
+List<img.Point> exactCorners(
+  List<img.Point> corners,
+  (int, int, int) Function(double x, double y) seen,
+) {
+  const wide = _wide, high = _high, reach = _reach;
   final view = CardView(corners);
-  // The colour at a place given in that unit.
-  img.Pixel seen(double x, double y) {
-    final at = view.at(x / wide, y / high);
-    return photo.getPixel(
-      at.x.round().clamp(0, photo.width - 1),
-      at.y.round().clamp(0, photo.height - 1),
-    );
-  }
-
   final top = _exactEdge(wide, reach, (a, d) => seen(a, d));
   final bottom = _exactEdge(wide, reach, (a, d) => seen(a, high - d));
   final left = _exactEdge(high, reach, (a, d) => seen(d, a));
@@ -481,7 +538,7 @@ List<img.Point> _exactCorners(img.Image photo, List<img.Point> corners) {
 _Line _exactEdge(
   int length,
   int reach,
-  img.Pixel Function(double along, double depth) at,
+  (int, int, int) Function(double along, double depth) at,
 ) {
   const samples = 60, near = 4;
   final depths = 2 * reach + 1;
@@ -497,10 +554,10 @@ _Line _exactEdge(
       for (var c = 0; c < 3; c++) Float64List(depths + 2 * near + 1),
     ];
     for (var i = 0; i < depths + 2 * near; i++) {
-      final pixel = at(length * part(s), (i - near - reach).toDouble());
-      sums[0][i + 1] = sums[0][i] + pixel.r;
-      sums[1][i + 1] = sums[1][i] + pixel.g;
-      sums[2][i + 1] = sums[2][i] + pixel.b;
+      final (r, g, b) = at(length * part(s), (i - near - reach).toDouble());
+      sums[0][i + 1] = sums[0][i] + r;
+      sums[1][i + 1] = sums[1][i] + g;
+      sums[2][i + 1] = sums[2][i] + b;
     }
     for (var c = 0; c < 3; c++) {
       for (var d = 0; d < depths; d++) {

@@ -372,4 +372,33 @@ void main() {
     // Neither redder nor yellower than it was.
     expect(orange.g / orange.r, closeTo(80 / 195, .07));
   });
+
+  test('the fast way of cutting gives the same picture', () async {
+    final random = math.Random(3);
+    final photo = img.Image(width: 300, height: 220);
+    for (final pixel in photo) {
+      final light = 90 + 60 * math.sin(pixel.x / 9) + random.nextInt(40);
+      pixel.setRgb(light, 200 - light / 2, pixel.y);
+    }
+    final corners = [
+      img.Point(12.4, 9.7),
+      img.Point(280.2, 20.1),
+      img.Point(-2, 190.5),
+      img.Point(290.8, 215),
+    ];
+    final slow = cutOut(photo, corners, 240, 151);
+    final fast = await cutOutRaw(
+      (width: 300, height: 220, rgba: photo.convert(numChannels: 4).getBytes()),
+      corners,
+      240,
+      151,
+    );
+    expect(fast.rgba.length, 240 * 151 * 4);
+    for (final pixel in slow) {
+      final at = (pixel.y * 240 + pixel.x) * 4;
+      expect(fast.rgba[at], closeTo(pixel.r, 2));
+      expect(fast.rgba[at + 1], closeTo(pixel.g, 2));
+      expect(fast.rgba[at + 2], closeTo(pixel.b, 2));
+    }
+  });
 }
