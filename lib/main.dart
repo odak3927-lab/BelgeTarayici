@@ -16,7 +16,7 @@ Future<void> main() async {
   runApp(
     BelgeTarayiciApp(
       store: DocumentStore(Directory(p.join(documents.path, 'taramalar'))),
-      scan: scanWithMlKit,
+      scan: scanOnPhone,
       sharing: const Sharing(),
       readPage: readPageOnPhone,
     ),
@@ -25,7 +25,7 @@ Future<void> main() async {
 
 /// Shown on the home screen, so that it is clear which version is installed.
 /// Must match pubspec.yaml; a test checks it.
-const appVersion = '1.5.0';
+const appVersion = '1.6.0';
 
 class BelgeTarayiciApp extends StatelessWidget {
   const BelgeTarayiciApp({

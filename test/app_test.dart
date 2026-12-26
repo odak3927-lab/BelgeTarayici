@@ -19,13 +19,14 @@ class FakeStore extends DocumentStore {
 
   @override
   Future<ScannedDocument> add({
-    required String pdfPath,
+    required String? pdfPath,
     required List<String> pagePaths,
+    String title = 'Tarama',
     DateTime? now,
   }) async {
     final document = ScannedDocument(
       directory: Directory('/yok/${documents.length}'),
-      name: 'Tarama ${documents.length + 1}',
+      name: '$title ${documents.length + 1}',
       createdAt: DateTime(2026, 12, 26),
       pagePaths: pagePaths,
     );
@@ -62,6 +63,14 @@ class FakeStore extends DocumentStore {
   @override
   Future<ScannedDocument> addFixed(ScannedDocument document) async {
     if (fixFails) throw Exception('fix');
+    return _change(document);
+  }
+
+  final cards = <List<String>>[];
+
+  @override
+  Future<ScannedDocument> addCardPage(ScannedDocument document) async {
+    cards.add(document.pagePaths);
     return _change(document);
   }
 
@@ -121,7 +130,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<ScanResult?> twoPages() async =>
+  Future<ScanResult?> twoPages(ScanKind kind) async =>
       (pdfPath: '/a.pdf', pagePaths: ['/1.jpg', '/2.jpg']);
 
   Future<void> choose(WidgetTester tester, String action) async {
@@ -141,6 +150,57 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Tarama 1'), findsOneWidget);
     expect(find.textContaining('2 sayfa'), findsOneWidget);
+  });
+
+  testWidgets('puts both sides of a card in one document', (tester) async {
+    final kinds = <ScanKind>[];
+    var side = 0;
+    await start(tester, (kind) async {
+      kinds.add(kind);
+      // The user backs out of the back side once.
+      if (++side == 2) return null;
+      return (pdfPath: null, pagePaths: ['/$side.jpg']);
+    });
+    await tester.tap(find.text('Kimlik'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Arka yüzü çek'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Arka yüzü çek'));
+    await tester.pumpAndSettle();
+    expect(kinds, everyElement(ScanKind.cardSide));
+    expect(store.cards, [
+      ['/1.jpg', '/3.jpg'],
+    ]);
+    expect(find.text('Kimlik 1'), findsOneWidget);
+  });
+
+  testWidgets('a card can have only a front', (tester) async {
+    await start(tester, (_) async => (pdfPath: null, pagePaths: ['/on.jpg']));
+    await tester.tap(find.text('Kimlik'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Yalnızca ön yüz'));
+    await tester.pumpAndSettle();
+    expect(store.cards, [
+      ['/on.jpg'],
+    ]);
+  });
+
+  testWidgets('text and gallery buttons', (tester) async {
+    final kinds = <ScanKind>[];
+    await start(tester, (kind) async {
+      kinds.add(kind);
+      return (pdfPath: null, pagePaths: ['/1.jpg']);
+    });
+    await tester.tap(find.text('Metin'));
+    await tester.pumpAndSettle();
+    expect(find.text('yazı /1.jpg'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Galeri'));
+    await tester.pumpAndSettle();
+    expect(kinds, [ScanKind.document, ScanKind.gallery]);
+    expect(store.documents, hasLength(2));
+    expect(store.cards, isEmpty);
   });
 
   testWidgets('switches to the original scan and back', (tester) async {
@@ -216,7 +276,7 @@ void main() {
   });
 
   testWidgets('backing out of the scanner saves nothing', (tester) async {
-    await start(tester, () async => null);
+    await start(tester, (_) async => null);
     await tester.tap(find.text('Tara'));
     await tester.pumpAndSettle();
     expect(store.documents, isEmpty);
@@ -227,7 +287,7 @@ void main() {
     tester,
   ) async {
     var calls = 0;
-    await start(tester, () async {
+    await start(tester, (_) async {
       calls++;
       throw Exception('no Play services');
     });
@@ -240,6 +300,21 @@ void main() {
     await tester.tap(find.text('Tara'));
     await tester.pump();
     expect(calls, 2);
+  });
+
+  testWidgets('the search field stays in use when the keyboard opens', (
+    tester,
+  ) async {
+    await store.add(pdfPath: '/a.pdf', pagePaths: ['/1.jpg']);
+    await start(tester, twoPages);
+    await tester.enterText(find.byType(TextField), 'tar');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 900);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(find.text('Kimlik'), findsNothing);
+    expect(find.text('tar'), findsOneWidget);
+    final field = tester.state<EditableTextState>(find.byType(EditableText));
+    expect(field.widget.focusNode.hasFocus, isTrue);
   });
 
   testWidgets('rename, search, share and delete', (tester) async {

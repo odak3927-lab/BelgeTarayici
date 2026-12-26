@@ -11,6 +11,19 @@ import 'text_page.dart';
 
 enum _Action { text, share, rename, delete }
 
+/// The large buttons at the top of the home screen.
+enum _Tool {
+  scan('Tara', Icons.document_scanner_outlined),
+  card('Kimlik', Icons.badge_outlined),
+  text('Metin', Icons.text_snippet_outlined),
+  gallery('Galeri', Icons.photo_library_outlined);
+
+  const _Tool(this.label, this.icon);
+
+  final String label;
+  final IconData icon;
+}
+
 class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
@@ -65,34 +78,85 @@ class _HomePageState extends State<HomePage> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _scan() async {
+  /// Runs the scanner. Returns null when the user backs out or it fails.
+  Future<ScanResult?> _capture(ScanKind kind) async {
+    try {
+      return await widget.scan(kind);
+    } catch (error, stack) {
+      debugPrint('Scan failed: $error\n$stack');
+      final reason = kind == ScanKind.gallery
+          ? 'Resimler alınamadı. Başka bir resimle yeniden dene.'
+          : 'Tarayıcı açılamadı. İlk kullanımda internet ve Google Play '
+                'hizmetleri gerekir. Biraz sonra yeniden dene.';
+      _notify('$reason\nAyrıntı: ${scanErrorDetail(error)}');
+      return null;
+    }
+  }
+
+  Future<bool?> _askForBack() => showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => AlertDialog(
+      title: const Text('Ön yüz tamam'),
+      content: const Text(
+        'Şimdi kartı çevir ve arka yüzünü çek. İkisi tek bir A4 sayfaya '
+        'yerleşecek.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Yalnızca ön yüz'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Arka yüzü çek'),
+        ),
+      ],
+    ),
+  );
+
+  /// The front and, if the user wants, the back of a card.
+  Future<ScanResult?> _captureCard() async {
+    final front = await _capture(ScanKind.cardSide);
+    if (front == null) return null;
+    while (mounted) {
+      if (await _askForBack() != true) return front;
+      final back = await _capture(ScanKind.cardSide);
+      if (back != null) {
+        return (
+          pdfPath: null,
+          pagePaths: [...front.pagePaths, ...back.pagePaths],
+        );
+      }
+    }
+    return front;
+  }
+
+  Future<void> _start(_Tool tool) async {
     if (_scanning) return;
     setState(() => _scanning = true);
     try {
-      final ScanResult? result;
-      try {
-        result = await widget.scan();
-      } catch (error, stack) {
-        debugPrint('Scan failed: $error\n$stack');
-        _notify(
-          'Tarayıcı açılamadı. İlk kullanımda internet ve Google Play '
-          'hizmetleri gerekir. Biraz sonra yeniden dene.\n'
-          'Ayrıntı: ${scanErrorDetail(error)}',
-        );
-        return;
-      }
+      final result = await switch (tool) {
+        _Tool.scan || _Tool.text => _capture(ScanKind.document),
+        _Tool.card => _captureCard(),
+        _Tool.gallery => _capture(ScanKind.gallery),
+      };
       if (result == null) return;
-      final (:pdfPath, :pagePaths) = result;
+      final card = tool == _Tool.card;
       await _guard(() async {
         // Saved before it is corrected, so the scan is safe whatever happens.
         var document = await widget.store.add(
-          pdfPath: pdfPath,
-          pagePaths: pagePaths,
+          pdfPath: result.pdfPath,
+          pagePaths: result.pagePaths,
+          title: card ? 'Kimlik' : 'Tarama',
         );
+        if (result.pdfPath == null) deleteCopies(result.pagePaths);
         if (mounted) setState(() => _fixing = true);
         await _reload();
         try {
-          document = await widget.store.addFixed(document);
+          document = await (card
+              ? widget.store.addCardPage(document)
+              : widget.store.addFixed(document));
         } catch (error, stack) {
           debugPrint('Correction failed: $error\n$stack');
           _notify('Sayfalar düzeltilemedi, tarama olduğu gibi kaydedildi.');
@@ -105,7 +169,11 @@ class _HomePageState extends State<HomePage> {
         if (mounted &&
             stillListed == true &&
             (ModalRoute.of(context)?.isCurrent ?? true)) {
-          _open(document);
+          if (tool == _Tool.text) {
+            _openText(document);
+          } else {
+            _open(document);
+          }
         }
       }, 'Tarama kaydedilemedi. Telefonda boş yer olduğundan emin ol.');
     } finally {
@@ -211,17 +279,41 @@ class _HomePageState extends State<HomePage> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _scanning ? null : _scan,
-        icon: _fixing
-            ? const SizedBox.square(
-                dimension: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.document_scanner_outlined),
-        label: Text(_fixing ? 'Sayfalar düzeltiliyor…' : 'Tara'),
+      floatingActionButton: FloatingActionButton(
+        onPressed: _scanning ? null : () => _start(_Tool.scan),
+        tooltip: 'Belge tara',
+        child: const Icon(Icons.photo_camera_outlined),
       ),
-      body: _body(),
+      body: Column(
+        children: [
+          // Leaves room for the search results above the keyboard.
+          if (MediaQuery.viewInsetsOf(context).bottom == 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final tool in _Tool.values)
+                    Expanded(
+                      child: _ToolButton(
+                        tool: tool,
+                        onTap: _scanning ? null : () => _start(tool),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          if (_fixing) ...[
+            const LinearProgressIndicator(),
+            const Padding(
+              padding: EdgeInsets.all(8),
+              child: Text('Sayfalar düzenleniyor…'),
+            ),
+          ],
+          // The key keeps the search field while the rows above come and go.
+          Expanded(key: const ValueKey('list'), child: _body()),
+        ],
+      ),
     );
   }
 
@@ -242,9 +334,17 @@ class _HomePageState extends State<HomePage> {
         if (searchKey(document.name).contains(key)) document,
     ];
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(
+            'Son belgeler',
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: TextField(
             onChanged: (value) => setState(() => _query = value),
             textInputAction: TextInputAction.search,
@@ -292,6 +392,54 @@ class _HomePageState extends State<HomePage> {
           PopupMenuItem(value: _Action.rename, child: Text('Yeniden adlandır')),
           PopupMenuItem(value: _Action.delete, child: Text('Sil')),
         ],
+      ),
+    );
+  }
+}
+
+class _ToolButton extends StatelessWidget {
+  const _ToolButton({required this.tool, required this.onTap});
+
+  final _Tool tool;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            children: [
+              Container(
+                width: 60,
+                height: 60,
+                decoration: BoxDecoration(
+                  color: colors.primaryContainer,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Icon(
+                  tool.icon,
+                  size: 30,
+                  color: colors.onPrimaryContainer,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                tool.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelLarge,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -36,7 +36,7 @@ class ScannedDocument {
 
 /// Keeps scans in the app's private storage, one folder per document.
 class DocumentStore {
-  DocumentStore(this.root, {this.fix = fixPages});
+  DocumentStore(this.root, {this.fix = fixPages, this.layOut = layOutCard});
 
   static const pdfFileName = 'belge.pdf';
   static const fixedPdfFileName = 'duzgun.pdf';
@@ -47,6 +47,7 @@ class DocumentStore {
 
   final Directory root;
   final Future<FixedPages?> Function(List<String> paths) fix;
+  final Future<FixedPages> Function(List<String> paths) layOut;
 
   Future<List<ScannedDocument>> list() async {
     if (!await root.exists()) return [];
@@ -62,10 +63,12 @@ class DocumentStore {
     return documents;
   }
 
-  /// Copies the scanner's temporary files into permanent storage.
+  /// Copies the scanner's temporary files into permanent storage. A PDF is made
+  /// when there is no [pdfPath].
   Future<ScannedDocument> add({
-    required String pdfPath,
+    required String? pdfPath,
     required List<String> pagePaths,
+    String title = 'Tarama',
     DateTime? now,
   }) async {
     final createdAt = now ?? DateTime.now();
@@ -73,11 +76,21 @@ class DocumentStore {
     final pending = Directory(p.join(root.path, '$_pendingPrefix$id'));
     await pending.create(recursive: true);
     try {
-      await File(pdfPath).copy(p.join(pending.path, pdfFileName));
+      final pdf = p.join(pending.path, pdfFileName);
+      if (pdfPath != null) {
+        await File(pdfPath).copy(pdf);
+      } else {
+        await File(pdf).writeAsBytes(await pdfFromPages(pagePaths));
+      }
       for (final (index, path) in pagePaths.indexed) {
         await File(path).copy(p.join(pending.path, _pageName('sayfa', index)));
       }
-      await _writeMeta(pending, defaultName(createdAt), createdAt, false);
+      await _writeMeta(
+        pending,
+        defaultName(createdAt, title),
+        createdAt,
+        false,
+      );
       // The document appears in the list only once it is complete.
       final saved = await pending.rename(p.join(root.path, id));
       return (await _read(saved))!;
@@ -88,8 +101,17 @@ class DocumentStore {
   }
 
   /// Adds a straightened and cleaned version next to the original scan.
-  Future<ScannedDocument> addFixed(ScannedDocument document) async {
-    final fixed = await fix(document.pagePaths);
+  Future<ScannedDocument> addFixed(ScannedDocument document) async =>
+      _addVersion(document, await fix(document.pagePaths));
+
+  /// Adds a version with all sides of a card on one A4 page.
+  Future<ScannedDocument> addCardPage(ScannedDocument document) async =>
+      _addVersion(document, await layOut(document.pagePaths));
+
+  Future<ScannedDocument> _addVersion(
+    ScannedDocument document,
+    FixedPages? fixed,
+  ) async {
     if (fixed == null) return document;
     final folder = document.directory.path;
     for (final (index, page) in fixed.pages.indexed) {
@@ -202,7 +224,8 @@ class DocumentStore {
   }
 }
 
-String defaultName(DateTime time) => 'Tarama ${formatDate(time)}';
+String defaultName(DateTime time, [String title = 'Tarama']) =>
+    '$title ${formatDate(time)}';
 
 String formatDate(DateTime time) {
   String two(int value) => value.toString().padLeft(2, '0');
