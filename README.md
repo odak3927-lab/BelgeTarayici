@@ -15,7 +15,8 @@ Android telefonlar için sade bir belge tarayıcı.
 Yazıyı iki motor birlikte okur: Google ML Kit satırları bulur, Tesseract Türkçe
 sözcükleri düzeltir. `assets/tessdata/tur.traineddata` dosyası
 [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) projesinden gelir
-(Apache 2.0).
+(Apache 2.0). Sözcük listesi `kelimeler.bin` de aynı dosyadan çıkarılmış,
+gzip ile sıkıştırılmıştır.
 
 ## Geliştirme
 

@@ -4,11 +4,14 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 
 import 'text_layout.dart';
 import 'text_merge.dart';
+import 'turkish_words.dart';
 
 /// Reads the text of one page image.
 typedef ReadPageFunction = Future<String> Function(String imagePath);
 
 const _tesseract = MethodChannel('belge_tarayici/ocr');
+
+Future<TurkishWords>? _known;
 
 /// Google's recogniser finds the lines, also in difficult layouts, but often
 /// misreads faded Turkish letters. Tesseract, which knows Turkish words, then
@@ -23,10 +26,11 @@ Future<String> readPageOnPhone(String imagePath) async {
   }
   final lines = [for (final block in result.blocks) ...block.lines];
   final second = await _readAgain(imagePath, lines);
+  final known = await (_known ??= TurkishWords.load());
   return layoutText([
     for (final (index, line) in lines.indexed)
       OcrLine(
-        mergeReadings(line.text, second[index]),
+        mergeReadings(line.text, second[index], known),
         line.boundingBox.left,
         line.boundingBox.top,
         line.boundingBox.right,

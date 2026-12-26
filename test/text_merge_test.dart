@@ -1,4 +1,5 @@
 import 'package:belge_tarayici/text_merge.dart';
+import 'package:belge_tarayici/turkish_words.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// "word:confidence" separated by spaces.
@@ -10,18 +11,89 @@ List<ReadWord> read(String words) => [
     ),
 ];
 
+final known = TurkishWords.of(
+  'şekilde sekilde ifade edilmesini farkındalık çalışılır tanımlarız her ailenin var '
+          'varmı mı istek an tamamlayamayan tekrarlayınız yazınız yazımız demek '
+          'dernek derneklere kurma yaşla yaşta'
+      .split(' '),
+);
+
+String merge(String line, List<ReadWord> second) =>
+    mergeReadings(line, second, known);
+
 void main() {
+  test('finds words in the list, also in Turkish capitals', () {
+    expect(known.contains('ŞEKİLDE'), isTrue);
+    expect(known.contains('yazınız'), isTrue);
+    expect(known.contains('an'), isTrue);
+    expect(known.contains('demeklere'), isFalse);
+    expect(known.contains(''), isFalse);
+  });
+
+  test('joins a word that was broken in two', () {
+    expect(
+      merge(
+        'gelişimlerini tamamlayamay an',
+        read('gelişimlerini:96 tamamlayamayan:95'),
+      ),
+      'gelişimlerini tamamlayamayan',
+    );
+    expect(
+      merge('dönerek tekrarlay inız.', read('dönerek:95 tekrarlayınız.:96')),
+      'dönerek tekrarlayınız.',
+    );
+  });
+
+  test('keeps a real word unless the second reading is sure', () {
+    expect(merge('Y yazınız.', read('Y:91 yazımız.:72')), 'Y yazınız.');
+    expect(merge('sekilde', read('şekilde:73')), 'şekilde');
+    expect(merge('dernek', read('demeklor:95')), 'dernek');
+  });
+
+  test('puts back rn only where m gives no real word', () {
+    expect(
+      merge(
+        'demek kurma ve kurulu demeklere',
+        read('demek:93 kurma:96 ve:96 kurulu:93 demeklere:48'),
+      ),
+      'demek kurma ve kurulu derneklere',
+    );
+  });
+
+  test('writes empty parentheses of a question alike', () {
+    for (final start in ['4. (0 ', '4. () ', '4. ()', '4. ( ) ', '4. ( ']) {
+      expect(
+        merge(
+          '$start'
+          'Çocuğun',
+          const [],
+        ),
+        '4. ( ) Çocuğun',
+      );
+    }
+    expect(merge('(0 Çocuğun', const []), '( ) Çocuğun');
+    for (final line in [
+      '(O gün',
+      '( Ek bilgi',
+      '(O gün) geldi',
+      '1. (a) şıkkı',
+      '(0 derece) su',
+    ]) {
+      expect(merge(line, const []), line);
+    }
+  });
+
   test('corrects misread letters and keeps the punctuation', () {
     // Real mistakes from a faded page.
     expect(
-      mergeReadings(
+      merge(
         'sekilde itade cdilmesini cesaretlendirir.',
         read('şekilde:94 ifade:96 edilmesini:96 cesaretlendirir...:41'),
       ),
       'şekilde ifade edilmesini cesaretlendirir.',
     );
     expect(
-      mergeReadings(
+      merge(
         'vurulması ve farkndalık üzerinde çalışılr.',
         read('vurulması:96 ve:96 farkındalık:96 üzerinde:97 çalışılır,:49'),
       ),
@@ -31,7 +103,7 @@ void main() {
 
   test('ignores extra marks in the second reading', () {
     expect(
-      mergeReadings(
+      merge(
         'olarak tanımlarıZ.',
         read('::39 olarak:96 tanımlarız.:95 iğ:0 K:0'),
       ),
@@ -41,27 +113,27 @@ void main() {
 
   test('keeps words that the second reading missed or garbled', () {
     expect(
-      mergeReadings('Deneysel Bilişsel notlar', read('o:20 yu:30 notlar:95')),
+      merge('Deneysel Bilişsel notlar', read('o:20 yu:30 notlar:95')),
       'Deneysel Bilişsel notlar',
     );
-    expect(mergeReadings('uzaktan', read('pedi:90')), 'uzaktan');
-    expect(mergeReadings('Aynen kalsın', const []), 'Aynen kalsın');
+    expect(merge('uzaktan', read('pedi:90')), 'uzaktan');
+    expect(merge('Aynen kalsın', const []), 'Aynen kalsın');
   });
 
   test('does not repeat a word when two were read as one', () {
     expect(
-      mergeReadings('Her ailenin dengesi', read('Herailenin:92 dengesi:96')),
+      merge('Her ailenin dengesi', read('Herailenin:92 dengesi:96')),
       'Her ailenin dengesi',
     );
     expect(
-      mergeReadings('istek var mı ?', read('istek:97 varmı:90 ?:72')),
+      merge('istek var mı ?', read('istek:97 varmı:90 ?:72')),
       'istek var mı ?',
     );
   });
 
   test('never changes numbers or web addresses', () {
     expect(
-      mergeReadings(
+      merge(
         '24.08.2010 www.unicef.org.tr sayfa 13',
         read('24.06.2010:96 www.unlcef.org.tr:96 sayfa:96 18:96'),
       ),

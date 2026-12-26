@@ -274,6 +274,7 @@ bool _clearBorderObjects(_Page page) {
       clear[i] = 255;
     }
   }
+  found = _findPaperEdge(soft, w, h, clear) || found;
   if (!found) return false;
   final spread = _boxMean(clear, w, h, 1);
   for (var y = 0; y < h * small.scale; y++) {
@@ -287,6 +288,68 @@ bool _clearBorderObjects(_Page page) {
     }
   }
   return true;
+}
+
+/// Marks the thin line that the edge of the paper leaves at the top or bottom.
+///
+/// It bends with the page, so it can be further inside than other things at the
+/// border. A printed line is kept when anything stands between it and the
+/// border, such as a page number.
+bool _findPaperEdge(Uint8List soft, int w, int h, Uint8List clear) {
+  final deep = (h * .035).round();
+  // Thinner than the smallest print, which may stand here on a tight crop.
+  final thick = math.max(3, (w * .008).round());
+  var found = false;
+  for (final fromTop in [true, false]) {
+    int at(int x, int d) => (fromTop ? d : h - 1 - d) * w + x;
+    // For each column the first dark pixel as seen from the border.
+    final line = <int, int>{};
+    for (var x = 0; x < w; x++) {
+      for (var d = 0; d < deep; d++) {
+        if (soft[at(x, d)] >= 243) continue;
+        var end = d;
+        while (end < deep + thick && soft[at(x, end)] < 243) {
+          end++;
+        }
+        // Letters that the crop cut through touch the border.
+        if (d > 1 && end - d <= thick) line[x] = d;
+        break;
+      }
+    }
+    // The longest run that stays almost level from one column to the next.
+    var from = -1, last = -1, dark = 0, bestFrom = 0, bestLast = -1;
+    for (final x in line.keys) {
+      if (from < 0 ||
+          x - last > w * .1 ||
+          (line[x]! - line[last]!).abs() > 1 + (x - last) ~/ 10) {
+        from = x;
+        dark = 0;
+      }
+      dark++;
+      last = x;
+      // Faded in places, but still a line rather than a few specks.
+      if (last - from > bestLast - bestFrom && dark > (last - from) * .5) {
+        bestFrom = from;
+        bestLast = last;
+      }
+    }
+    if (bestLast - bestFrom < w * .25) continue;
+    found = true;
+    var level = line[bestFrom]!;
+    for (var x = bestFrom; x <= bestLast; x++) {
+      final d = line[x];
+      if (d == null) {
+        // Too thin to be seen here in the small copy.
+        clear[at(x, level)] = 255;
+        continue;
+      }
+      level = d;
+      for (var i = d; soft[at(x, i)] < 243 && i < d + thick; i++) {
+        clear[at(x, i)] = 255;
+      }
+    }
+  }
+  return found;
 }
 
 /// Where to cut one side: distances from that side at top and bottom.

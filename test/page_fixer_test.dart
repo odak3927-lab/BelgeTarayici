@@ -178,6 +178,29 @@ void main() {
     expect(_inkCount(fixed), closeTo(_inkCount(_text()), 300));
   });
 
+  test('removes the line along the paper edge, not one above a number', () {
+    img.Image page({required bool number}) {
+      final page = _text();
+      for (var x = 60; x < 600; x++) {
+        page.setPixelRgb(x, 1072 + x ~/ 100, 20, 20, 20);
+      }
+      if (number) {
+        for (var x = 200; x < 520; x += 4) {
+          _dot(page, x, 1090, 30);
+        }
+      }
+      return page;
+    }
+
+    int ink(img.Image page) =>
+        _inkCount(img.copyCrop(page, x: 0, y: 1060, width: _width, height: 24));
+    final cleaned = img.decodeJpg(fixPage(_jpeg(page(number: false)))!)!;
+    expect(ink(cleaned), 0);
+    expect(_inkCount(cleaned), greaterThan(_inkCount(_text()) * .8));
+    final kept = fixPage(_jpeg(page(number: true)));
+    expect(kept == null ? 540 : ink(img.decodeJpg(kept)!), greaterThan(400));
+  });
+
   test('removes a grainy strip but keeps writing next to it', () {
     final page = _text();
     final random = math.Random(5);
