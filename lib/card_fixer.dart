@@ -180,6 +180,73 @@ void matchBrightness(List<img.Image> sides) {
   }
 }
 
+/// Gives a card photo the depth and colour of the real card: dark print, a
+/// light ground and stronger colours, as photos of a flat card come out pale.
+///
+/// All sides go through the same change, so they still match each other.
+void livenColors(List<img.Image> sides) {
+  final counts = List.filled(256, 0);
+  for (final side in sides) {
+    // The sides count equally, whatever their size.
+    for (var y = 0; y < 200; y++) {
+      for (var x = 0; x < 300; x++) {
+        final pixel = side.getPixel(
+          x * side.width ~/ 300,
+          y * side.height ~/ 200,
+        );
+        counts[pixel.luminance.round().clamp(0, 255)]++;
+      }
+    }
+  }
+  final total = counts.fold(0, (sum, count) => sum + count);
+  int level(double part) {
+    var below = 0;
+    for (var i = 0; i < 256; i++) {
+      below += counts[i];
+      if (below >= total * part) return i;
+    }
+    return 255;
+  }
+
+  // Limited, so that a card with no print or in bad light is not distorted, and
+  // so that the ground never gets darker.
+  const mostGain = 1.5;
+  final light = level(.95).toDouble();
+  final aim = math.max(222.0, light);
+  final dark = [
+    level(.01) * .8,
+    60.0,
+    light - aim / mostGain,
+  ].reduce(math.min).clamp(0.0, 60.0);
+  final gain = (aim / math.max(1, light - dark)).clamp(1.0, mostGain);
+  final curve = Float64List(256);
+  for (var i = 0; i < 256; i++) {
+    final t = ((i - dark) * gain / 255).clamp(0.0, 1.0);
+    // A gentle S: darker shadows, lighter ground.
+    curve[i] = 255 * (t + .35 * t * (1 - t) * (2 * t - 1));
+  }
+
+  for (final side in sides) {
+    for (final pixel in side) {
+      final r = pixel.r, g = pixel.g, b = pixel.b;
+      final grey = .299 * r + .587 * g + .114 * b;
+      final to = curve[grey.round().clamp(0, 255)];
+      final high = math.max(r, math.max(g, b)) - grey;
+      final low = grey - math.min(r, math.min(g, b));
+      // Strong colours need less help than pale ones.
+      var strength = gain * (1.4 - .4 * math.min(1, (high + low) / 160));
+      // Never past the ends, which would change the hue.
+      if (high * strength > 255 - to) strength = (255 - to) / high;
+      if (low * strength > to) strength = to / low;
+      pixel.setRgb(
+        to + (r - grey) * strength,
+        to + (g - grey) * strength,
+        to + (b - grey) * strength,
+      );
+    }
+  }
+}
+
 /// The brightness that a tenth of the image exceeds.
 double _lightLevel(img.Image image) {
   final counts = List.filled(256, 0);

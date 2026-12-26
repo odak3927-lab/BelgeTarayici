@@ -221,6 +221,44 @@ void main() {
     expect(front.b / front.r, closeTo(200 / 170, .02));
   });
 
+  test('makes pale colours lively in the same way on every side', () {
+    img.Image side(img.Color ground) {
+      final side = img.Image(width: 856, height: 540)..clear(ground);
+      img.fillRect(
+        side,
+        x1: 100,
+        y1: 100,
+        x2: 300,
+        y2: 300,
+        color: img.ColorRgb8(150, 90, 95),
+      );
+      return img.fillRect(
+        side,
+        x1: 400,
+        y1: 100,
+        x2: 700,
+        y2: 200,
+        color: img.ColorRgb8(85, 85, 85),
+      );
+    }
+
+    final sides = [
+      side(img.ColorRgb8(180, 188, 195)),
+      side(img.ColorRgb8(192, 192, 190)),
+    ];
+    livenColors(sides);
+    final red = sides[0].getPixel(200, 200);
+    expect(red.r - red.g, greaterThan(90));
+    expect(sides[1].getPixel(200, 200).r, red.r);
+    expect(sides[0].getPixel(500, 150).luminance, lessThan(60));
+    final front = sides[0].getPixel(5, 5), back = sides[1].getPixel(5, 5);
+    expect(front.luminance, inInclusiveRange(205, 245));
+    expect(front.b, greaterThan(front.r));
+    // Grey stays grey, and the paler side stays the paler one.
+    expect(back.r - back.b, lessThan(8));
+    expect(back.luminance, greaterThan(front.luminance));
+  });
+
   test('leaves other shapes alone', () {
     expect(straightenCard(img.Image(width: 1000, height: 1400)), isNull);
     expect(straightenCard(img.Image(width: 1600, height: 1000)), isNull);

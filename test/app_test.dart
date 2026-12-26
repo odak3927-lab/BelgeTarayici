@@ -310,7 +310,7 @@ void main() {
     await two.moveBy(const Offset(40, 0));
     await one.up();
     await two.up();
-    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(page, findsNWidgets(2));
   });
 

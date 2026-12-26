@@ -1,0 +1,214 @@
+import 'dart:io';
+import 'dart:ui' show clampDouble;
+
+import 'package:flutter/gestures.dart';
+import 'package:material_ui/material_ui.dart';
+
+/// Pages one under the other. Pinch or double tap to zoom.
+///
+/// The list and the zoom would compete for the same finger movements. So the
+/// list lets go as soon as there is a second finger or the page is enlarged;
+/// from then on it only moves when the enlarged part reaches its end.
+class PageViewer extends StatefulWidget {
+  const PageViewer({super.key, required this.pages});
+
+  final List<String> pages;
+
+  @override
+  State<PageViewer> createState() => _PageViewerState();
+}
+
+class _PageViewerState extends State<PageViewer>
+    with SingleTickerProviderStateMixin {
+  static const _tapScale = 2.5;
+
+  final _zoom = TransformationController();
+  final _scroll = ScrollController();
+  late final _animation = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+  )..addListener(_animate);
+  Matrix4Tween? _path;
+  final _fingers = <int>{};
+  Offset _tapped = Offset.zero;
+  double _lastTop = 0;
+  bool _enlarged = false;
+  bool _wasEnlarged = false;
+
+  double get _scale => _zoom.value.getMaxScaleOnAxis();
+  double get _top => _zoom.value.getTranslation().y;
+  bool get _zooming => _enlarged || _fingers.length > 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _zoom.addListener(() {
+      final enlarged = _scale > 1.01;
+      if (enlarged == _enlarged) return;
+      setState(() {
+        _enlarged = enlarged;
+        _wasEnlarged = true;
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _animation.dispose();
+    _zoom.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _animate() => _zoom.value = _path!.transform(
+    Curves.easeOutCubic.transform(_animation.value),
+  );
+
+  void _touch(PointerEvent event, {required bool down}) {
+    if (down) _animation.stop();
+    final before = _zooming;
+    down ? _fingers.add(event.pointer) : _fingers.remove(event.pointer);
+    if (_zooming != before) setState(() {});
+  }
+
+  void _toggleZoom() {
+    final target = Matrix4.identity();
+    if (!_enlarged) {
+      // The tapped place stays under the finger.
+      target
+        ..translateByDouble(
+          _tapped.dx * (1 - _tapScale),
+          _tapped.dy * (1 - _tapScale),
+          0,
+          1,
+        )
+        ..scaleByDouble(_tapScale, _tapScale, 1, 1);
+    }
+    _path = Matrix4Tween(begin: _zoom.value, end: target);
+    _animation.forward(from: 0);
+  }
+
+  /// Hands the rest of a movement to the list at the enlarged part's end.
+  void _moveOn(ScaleUpdateDetails details, double height) {
+    final moved = _top - _lastTop;
+    _lastTop = _top;
+    if (details.pointerCount != 1 || !_enlarged || !_scroll.hasClients) return;
+    final rest = details.focalPointDelta.dy - moved;
+    final atStart = _top > -.5 && rest > 0;
+    final atEnd = _top < -height * (_scale - 1) + .5 && rest < 0;
+    if (!atStart && !atEnd) return;
+    final position = _scroll.position;
+    _scroll.jumpTo(
+      clampDouble(
+        position.pixels - rest / _scale,
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    return LayoutBuilder(
+      builder: (context, area) => Listener(
+        onPointerDown: (event) => _touch(event, down: true),
+        onPointerUp: (event) => _touch(event, down: false),
+        onPointerCancel: (event) => _touch(event, down: false),
+        child: GestureDetector(
+          onDoubleTapDown: (details) => _tapped = details.localPosition,
+          onDoubleTap: _toggleZoom,
+          child: MediaQuery(
+            // Follow small finger movements too.
+            data: _zooming
+                ? media.copyWith(
+                    gestureSettings: const DeviceGestureSettings(touchSlop: 4),
+                  )
+                : media,
+            child: InteractiveViewer(
+              transformationController: _zoom,
+              minScale: 1,
+              maxScale: 8,
+              onInteractionStart: (_) => _lastTop = _top,
+              onInteractionUpdate: (details) =>
+                  _moveOn(details, area.maxHeight),
+              child: ListView.separated(
+                controller: _scroll,
+                physics: _zooming ? const NeverScrollableScrollPhysics() : null,
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
+                itemCount: widget.pages.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 12),
+                itemBuilder: (_, index) => _PageImage(
+                  key: ValueKey(widget.pages[index]),
+                  path: widget.pages[index],
+                  label: 'Sayfa ${index + 1}',
+                  // Many sharp pages at once would need too much memory.
+                  sharp: _wasEnlarged && widget.pages.length == 1,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One page, as sharp as the zoom needs.
+///
+/// Some phones draw nothing at all, without an error, when a picture is too
+/// large for their graphics chip. So a moderate size is always there, and the
+/// sharp one only covers it.
+class _PageImage extends StatelessWidget {
+  const _PageImage({
+    super.key,
+    required this.path,
+    required this.label,
+    required this.sharp,
+  });
+
+  final String path;
+  final String label;
+  final bool sharp;
+
+  ImageProvider _image(int width, int height) => ResizeImage(
+    FileImage(File(path)),
+    width: width,
+    height: height,
+    policy: ResizeImagePolicy.fit,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Image(
+          image: _image(2000, 2900),
+          semanticLabel: label,
+          width: double.infinity,
+          fit: BoxFit.fitWidth,
+          frameBuilder: (_, child, frame, _) => frame == null
+              ? const SizedBox(
+                  height: 160,
+                  child: Center(child: Text('Sayfa açılıyor…')),
+                )
+              : child,
+          errorBuilder: (_, _, _) => const SizedBox(
+            height: 160,
+            child: Center(child: Text('Bu sayfa gösterilemiyor.')),
+          ),
+        ),
+        if (sharp)
+          Positioned.fill(
+            child: Image(
+              // The largest side that every current phone can draw.
+              image: _image(4096, 4096),
+              fit: BoxFit.fill,
+              excludeFromSemantics: true,
+              errorBuilder: (_, _, _) => const SizedBox.shrink(),
+            ),
+          ),
+      ],
+    );
+  }
+}
