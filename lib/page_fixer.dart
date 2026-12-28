@@ -56,6 +56,7 @@ PageImage? cleanPage(PageImage page) {
   for (var i = 0; i < 4 && _clearSideLines(page); i++) {
     changed = true;
   }
+  changed = _clearChips(page) || changed;
   _smoothRim(page);
   final straight = straighten(page);
   if (straight != null) {
@@ -110,6 +111,8 @@ bool _clearBorderObjects(PageImage page) {
     final patch = [start];
     seen[start] = 1;
     var left = sx, right = sx, top = sy, bottom = sy, depth = 0, touching = 0;
+    // The columns in which it reaches the very top or bottom of the picture.
+    final outermost = <int>{};
     for (var n = 0; n < patch.length; n++) {
       final x = patch[n] % w, y = patch[n] ~/ w;
       left = math.min(left, x);
@@ -119,6 +122,7 @@ bool _clearBorderObjects(PageImage page) {
       final away = math.min(math.min(x, w - 1 - x), math.min(y, h - 1 - y));
       depth = math.max(depth, away);
       if (away <= near) touching++;
+      if (math.min(y, h - 1 - y) <= 1) outermost.add(x);
       for (var ny = math.max(0, y - 1); ny <= math.min(h - 1, y + 1); ny++) {
         for (var nx = math.max(0, x - 1); nx <= math.min(w - 1, x + 1); nx++) {
           final i = ny * w + nx;
@@ -142,7 +146,16 @@ bool _clearBorderObjects(PageImage page) {
         math.min(left, w - 1 - right) <= near &&
         math.min(top, h - 1 - bottom) <= near &&
         math.max(right - left, high) <= w * .03;
-    if (depth >= reach || !(long || corner)) continue;
+    // A flat wedge of the table near a corner. The top half of a word would
+    // have gaps along the border.
+    final wide = right - left + 1;
+    final wedge =
+        wide >= w * .03 &&
+        high <= w * .03 &&
+        high < wide * .5 &&
+        outermost.length >= wide * .8 &&
+        math.min(left, w - 1 - right) <= w * .2;
+    if (depth >= reach || !(long || corner || wedge)) continue;
     // A printed line across the page only ends at the border.
     final across = right - left > (bottom - top) * 5;
     if (across && depth > near && touching < (right - left) * .3) continue;
@@ -327,6 +340,104 @@ bool _clearSideLines(PageImage page) {
         final to = fromRight ? page.width : cells * scale;
         final row = py * page.width;
         page.rgb.fillRange((row + from) * 3, (row + to) * 3, 255);
+      }
+    }
+  }
+  return found;
+}
+
+/// Whitens the crumbs that a torn or curled edge of the paper leaves one below
+/// the other in the left or right margin, in place.
+///
+/// Digits are wider than such crumbs, and a pencil line is longer. If anything
+/// like that stands in the margin, all of it is kept.
+bool _clearChips(PageImage page) {
+  final small = SmallCopy(page);
+  final w = small.width, h = small.height, scale = small.scale;
+  final zone = (w * .18).round();
+  var found = false;
+  for (final fromRight in [false, true]) {
+    // Every small pixel by its darkest page pixel; x counts from the side.
+    final darkest = Uint8List(zone * h)..fillRange(0, zone * h, 255);
+    for (var y = 0; y < h * scale; y++) {
+      for (var x = 0; x < zone * scale; x++) {
+        final column = fromRight ? w * scale - 1 - x : x;
+        final i = (y * page.width + column) * 3;
+        final low = math.min(
+          page.rgb[i],
+          math.min(page.rgb[i + 1], page.rgb[i + 2]),
+        );
+        final to = y ~/ scale * zone + x ~/ scale;
+        if (low < darkest[to]) darkest[to] = low;
+      }
+    }
+    // The outermost things in the margin, up to the first wide empty strip.
+    final empty = List.filled(zone, true);
+    for (var i = 0; i < darkest.length; i++) {
+      if (darkest[i] < 235) empty[i % zone] = false;
+    }
+    final outermost = empty.indexOf(false);
+    if (outermost < 0) continue;
+    final strip = (w * .025).ceil();
+    var margin = outermost + 1;
+    for (var x = margin; x < zone && x - margin < strip; x++) {
+      if (!empty[x]) margin = x + 1;
+    }
+    // Something wider, or it may go on further inside.
+    if (margin + strip > zone) continue;
+
+    final seen = Uint8List(zone * h);
+    final crumbs = <int>[];
+    var pieces = 0, nearest = zone, furthest = 0;
+    var other = false;
+    for (var start = 0; start < seen.length && !other; start++) {
+      if (start % zone >= margin) continue;
+      if (seen[start] != 0 || darkest[start] >= 235) continue;
+      final patch = [start];
+      seen[start] = 1;
+      var left = zone, right = 0, dark = 0;
+      final top = start ~/ zone;
+      var bottom = top;
+      for (var n = 0; n < patch.length; n++) {
+        final x = patch[n] % zone, y = patch[n] ~/ zone;
+        left = math.min(left, x);
+        right = math.max(right, x);
+        bottom = math.max(bottom, y);
+        if (darkest[patch[n]] < 150) dark++;
+        for (var ny = math.max(0, y - 1); ny <= math.min(h - 1, y + 1); ny++) {
+          for (
+            var nx = math.max(0, x - 1);
+            nx <= math.min(zone - 1, x + 1);
+            nx++
+          ) {
+            final i = ny * zone + nx;
+            if (seen[i] != 0 || darkest[i] >= 235) continue;
+            seen[i] = 1;
+            patch.add(i);
+          }
+        }
+      }
+      final wide = right - left + 1, high = bottom - top + 1;
+      final pale = dark == 0;
+      if (right >= margin ||
+          wide > w * (pale ? .025 : .012) ||
+          (high < wide && wide > 2) ||
+          (!pale && high > w * .045)) {
+        other = true;
+      }
+      pieces++;
+      nearest = math.min(nearest, left);
+      furthest = math.max(furthest, right);
+      crumbs.addAll(patch);
+    }
+    if (other || pieces < 3 || furthest - nearest > w * .04) continue;
+    found = true;
+    for (final i in crumbs) {
+      final x = i % zone, top = i ~/ zone * scale;
+      final left = (fromRight ? w - 1 - x : x) * scale;
+      for (var y = top; y < top + scale; y++) {
+        final row = (y * page.width + left) * 3;
+        page.rgb.fillRange(row, row + scale * 3, 255);
       }
     }
   }

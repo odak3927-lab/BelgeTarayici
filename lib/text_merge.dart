@@ -575,6 +575,13 @@ final _oneAsVowel = RegExp(
   unicode: true,
 );
 
+/// An "n" right after a name that ends with a consonant.
+final _bareGenitive = RegExp(
+  "^(?!Rock)((?:\\p{Lu}\\p{Ll}*)([aıeiouöüâîû])[bcçdfgğhjklmnprsştvyz]{1,2})['’]n"
+  r'([.,;:!?]*)$',
+  unicode: true,
+);
+
 /// Whether the list has [word], or has it without its last suffix.
 bool _isWord(String word, TurkishWords known) {
   final text = TurkishWords.lowercase(word);
@@ -621,6 +628,55 @@ List<String> missedStart(String line, List<ReadWord> second) {
   }
   return const [];
 }
+
+/// [line] with the words after its last one that only [second], a reading of
+/// the line up to the margin, has seen; null when there are none.
+///
+/// The first reading sometimes passes over a short word or suffix at the end.
+String? withMissedEnd(String line, List<ReadWord> second, TurkishWords known) {
+  final words = line.split(' ');
+  final last = _Word(words.last), core = _plain(last.core);
+  if (core.length < 3 || second.isEmpty) return null;
+  // "Gonse'" for "Gonse'un"
+  final cut = _lostSuffix.firstMatch(words.last);
+  if (cut != null) {
+    final whole = second.last;
+    final parts = _suffixed.firstMatch(whole.text);
+    if (parts == null ||
+        whole.confidence < 50 ||
+        _plain(parts[1]!) != _plain(cut[1]!)) {
+      return null;
+    }
+    words.last = '${words.last}${parts[2]}';
+    return words.join(' ');
+  }
+  final from = math.max(0, second.length - 3);
+  for (var i = second.length - 1; i >= from; i--) {
+    if (_difference(_plain(_Word(second[i].text).core), core) > .35) continue;
+    final missed = second.skip(i + 1);
+    if (missed.isEmpty ||
+        !missed.every((word) {
+          if (word.confidence < 60) return false;
+          if (_hyphen.hasMatch(word.text)) return _broken.hasMatch(word.text);
+          return word.text.length > 1 &&
+              _missed.hasMatch(word.text) &&
+              _isWord(_Word(word.text).core, known);
+        })) {
+      return null;
+    }
+    return [line, for (final word in missed) word.text].join(' ');
+  }
+  return null;
+}
+
+final _lostSuffix = RegExp(r"^(\p{L}{3,})['’]$", unicode: true);
+final _suffixed = RegExp(
+  r"^(\p{L}{3,})['’](\p{Ll}{1,5}[-.,;:!?]?)$",
+  unicode: true,
+);
+
+/// The start of a word that goes on in the next line.
+final _broken = RegExp(r'^\p{L}{2,8}-$', unicode: true);
 
 final _missed = RegExp(r'^\p{L}{1,8}[.,;:!?]?$', unicode: true);
 
@@ -688,6 +744,17 @@ String _correct(List<String> words, TurkishWords known) {
   // "gelsey diniz": a gap within a word. One half at least is no word itself.
   for (var i = 0; i + 1 < out.length; i++) {
     final start = _Word(out[i]), end = _Word(out[i + 1]);
+    // "koy abilirdi": this suffix is never a word by itself.
+    if (start.after.isEmpty &&
+        end.before.isEmpty &&
+        _able.hasMatch(end.core) &&
+        !known.contains(end.core) &&
+        (_isWord(start.core, known) ||
+            _isWord('${start.core}${end.core}', known))) {
+      out[i] = '${start.before}${start.core}${end.core}${end.after}';
+      out.removeAt(i + 1);
+      continue;
+    }
     if (start.after.isNotEmpty ||
         end.before.isNotEmpty ||
         start.core.length < 4 ||
@@ -708,6 +775,11 @@ String _correct(List<String> words, TurkishWords known) {
   }
   return out.join(' ');
 }
+
+final _able = RegExp(
+  r'^[ae]bil(?:[ei]|di|se|me|sin|ir|ec)\p{Ll}*$',
+  unicode: true,
+);
 
 /// Verb forms such as "gelseydiniz" are not in the list.
 final _wished = RegExp(r's[ea]y$');
@@ -739,6 +811,17 @@ String _restoreLetters(String text, TurkishWords known) {
   if (text == 'Örneğin.') return 'Örneğin,';
   if (text.endsWith(',.')) text = text.substring(0, text.length - 1);
   text = text.replaceFirst(_oneAsVowel, 'ı');
+  // "Clam'n" for "Clam'ın"
+  final bare = _bareGenitive.firstMatch(text);
+  if (bare != null) {
+    final vowel = switch (TurkishWords.lowercase(bare[2]!)) {
+      'a' || 'ı' || 'â' => 'ı',
+      'o' || 'u' || 'û' => 'u',
+      'ö' || 'ü' => 'ü',
+      _ => 'i',
+    };
+    return "${bare[1]}'${vowel}n${bare[3]}";
+  }
   // The list has it, but in Turkish it is a "yeni" with a faded tail.
   if (text == 'veni') return 'yeni';
   if (text == 'ye') return 've';

@@ -395,6 +395,61 @@ void main() {
     }
   });
 
+  /// The darkest pixel of an area, given in parts of the page.
+  num darkestOf(img.Image page, double x1, double y1, double x2, double y2) {
+    var low = 255.0;
+    for (var y = (y1 * page.height).round(); y < y2 * page.height; y++) {
+      for (var x = (x1 * page.width).round(); x < x2 * page.width; x++) {
+        low = math.min(low, page.getPixel(x, y).luminance.toDouble());
+      }
+    }
+    return low;
+  }
+
+  void box(img.Image page, int x, int y, int wide, int high) => img.fillRect(
+    page,
+    x1: x,
+    y1: y,
+    x2: x + wide - 1,
+    y2: y + high - 1,
+    color: img.ColorRgb8(60, 60, 60),
+  );
+
+  test('removes a wedge of the table at the top and crumbs at the side', () {
+    final page = _text(top: .1, bottom: .05);
+    final w = page.width;
+    img.fillPolygon(
+      page,
+      vertices: [
+        img.Point(w * .02, 0),
+        img.Point(w * .1, 0),
+        img.Point(w * .02, w * .015),
+      ],
+      color: img.ColorRgb8(40, 30, 25),
+    );
+    for (final (i, y) in [300, 330, 600, 640].indexed) {
+      box(page, w - 30 + i % 2, y, 4, 18);
+    }
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    expect(darkestOf(fixed, 0, 0, .12, .04), greaterThan(200));
+    expect(darkestOf(fixed, .95, .1, 1, .9), greaterThan(200));
+  });
+
+  test('keeps numbers and a pencil line in the margin', () {
+    for (final (wide, high, places) in [
+      (12, 18, [300, 500, 700]),
+      (3, 60, [300]),
+    ]) {
+      final page = _text(top: .1, bottom: .05);
+      for (final y in places) {
+        box(page, page.width - 40, y, wide, high);
+      }
+      final fixed = fixPage(_jpeg(page));
+      final after = fixed == null ? page : img.decodeJpg(fixed)!;
+      expect(darkestOf(after, .9, .1, 1, .9), lessThan(130));
+    }
+  });
+
   test('keeps a column of writing close to the side', () {
     final page = _column(12, 640);
     final fixed = fixPage(_jpeg(page));

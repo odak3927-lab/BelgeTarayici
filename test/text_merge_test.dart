@@ -445,6 +445,33 @@ void main() {
     expect(merge('ğunu açtı', read('gunu:90 açtı:95')), 'ğunu açtı');
   });
 
+  test('finds the end of a line that the first reading passed over', () {
+    final known = TurkishWords.of(['onu', 'koşar', 'kapatır']);
+    String? whole(String line, String second) =>
+        withMissedEnd(line, read(second), known);
+    expect(whole('kapatır. koşar,', 'koşar,:95 onu:90'), 'kapatır. koşar, onu');
+    expect(whole('ve General Gonse\'', "Gonse'un:80"), "ve General Gonse'un");
+    expect(
+      whole('kapatır. koşar,', 'koşar,:95 kor-:90'),
+      'kapatır. koşar, kor-',
+    );
+    // Marks in the margin.
+    expect(whole('kapatır. koşar,', 'koşar,:95 l:90'), isNull);
+    expect(whole('kapatır. koşar,', 'koşar,:95 onu:30'), isNull);
+    expect(whole('kapatır. koşar,', 'koşar,:95 lij:90'), isNull);
+    expect(whole('kapatır. koşar,', 'kapatır.:95 koşar,:95'), isNull);
+  });
+
+  test('puts suffixes right', () {
+    final known = TurkishWords.of(['koy', 'gerçeği', 'ortaya']);
+    expect(
+      mergeReadings('ortaya koy abilirdi.', [], known),
+      'ortaya koyabilirdi.',
+    );
+    expect(mergeReadings("Clam'n Gonse'n", [], known), "Clam'ın Gonse'n");
+    expect(mergeReadings("Rock'n Roll", [], known), "Rock'n Roll");
+  });
+
   test('knows that some endings cannot be right', () {
     final known = TurkishWords.of(['oldugunu', 'olduğunu']);
     expect(joinBroken(['oldu-'], ['gunu'], known), 'olduğunu');

@@ -123,13 +123,41 @@ Future<PageText> _readPage(String imagePath) async {
       ];
     }
   }
+  final rights = [for (final line in lines) line.boundingBox.right];
+  if (problem == null) {
+    // It passes over the end of a line as well.
+    final margins = [for (final line in lines) _rightMarginOf(line, lines)];
+    var early = [
+      for (final (index, margin) in margins.indexed)
+        if (margin != null) index,
+    ];
+    for (final tight in [false, true]) {
+      final (words: whole, problem: _) = await _readAgain(
+        imagePath,
+        [for (final index in early) lines[index]],
+        tight: tight,
+        rights: [for (final index in early) margins[index]!],
+      );
+      for (final (position, index) in early.indexed) {
+        final longer = withMissedEnd(texts[index], whole[position], known);
+        if (longer == null) continue;
+        texts[index] = longer;
+        ends[index] = [longer.split(' ').last];
+        rights[index] = margins[index]!;
+      }
+      early = [
+        for (final (position, index) in early.indexed)
+          if (whole[position].isEmpty) index,
+      ];
+    }
+  }
   final text = layoutText([
     for (final (index, line) in lines.indexed)
       OcrLine(
         texts[index],
         lefts[index],
         line.boundingBox.top,
-        line.boundingBox.right,
+        rights[index],
         line.boundingBox.bottom,
         starts: starts[index],
         ends: ends[index],
@@ -142,19 +170,36 @@ Future<PageText> _readPage(String imagePath) async {
 /// first line of a paragraph is indented as well; there nothing will be found.
 double? _marginOf(TextLine line, List<TextLine> lines) {
   final box = line.boundingBox;
-  final near = [
+  final near = [for (final other in _around(line, lines)) other.left]..sort();
+  if (near.length < 2) return null;
+  final margin = near[near.length ~/ 3];
+  final gap = box.left - margin;
+  return gap > box.height * .5 && gap < box.height * 5 ? margin : null;
+}
+
+/// Where the lines around [line] end, or null when it ends there too. The last
+/// line of a paragraph is often much shorter.
+double? _rightMarginOf(TextLine line, List<TextLine> lines) {
+  final box = line.boundingBox;
+  final near = [for (final other in _around(line, lines)) other.right]..sort();
+  if (near.length < 2) return null;
+  final margin = near[near.length - 1 - near.length ~/ 3];
+  final gap = margin - box.right;
+  return gap > box.height * .5 && gap < box.height * 5 ? margin : null;
+}
+
+/// The lines close above and below [line] in the same column.
+Iterable<Rect> _around(TextLine line, List<TextLine> lines) {
+  final box = line.boundingBox;
+  return [
     for (final other in lines)
       if (other != line &&
           (other.boundingBox.center.dy - box.center.dy).abs() <
               box.height * 4 &&
           other.boundingBox.left < box.right &&
           other.boundingBox.width > box.width * .6)
-        other.boundingBox.left,
-  ]..sort();
-  if (near.length < 2) return null;
-  final margin = near[near.length ~/ 3];
-  final gap = box.left - margin;
-  return gap > box.height * .5 && gap < box.height * 5 ? margin : null;
+        other.boundingBox,
+  ];
 }
 
 Future<({List<List<ReadWord>> words, String? problem})> _readAgain(
@@ -162,6 +207,7 @@ Future<({List<List<ReadWord>> words, String? problem})> _readAgain(
   List<TextLine> lines, {
   bool tight = false,
   List<double>? lefts,
+  List<double>? rights,
 }) async {
   final nothing = [for (final _ in lines) const <ReadWord>[]];
   if (lines.isEmpty) return (words: nothing, problem: null);
@@ -176,7 +222,7 @@ Future<({List<List<ReadWord>> words, String? problem})> _readAgain(
             [
               (lefts?[index] ?? line.boundingBox.left).round(),
               line.boundingBox.top.round(),
-              line.boundingBox.right.round(),
+              (rights?[index] ?? line.boundingBox.right).round(),
               line.boundingBox.bottom.round(),
             ],
         ],
