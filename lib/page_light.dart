@@ -116,6 +116,7 @@ class PaperLight {
     follow();
     _dropIslands(paper, w, h);
     final picture = _pictures(paper, light, w, h, usual, colourless);
+    _framed(paper, picture, small.luma, w, h, usual);
 
     // A picture without a paper margin is no document.
     final outer = (w * .03).round(), inner = (w * .09).round();
@@ -397,6 +398,58 @@ Uint8List _pictures(
     }
   }
   return picture;
+}
+
+/// Marks what stands within a printed frame as a picture, unless it is only
+/// writing, as in a table. The frame is too thin to be anything but writing
+/// itself, so a photo on a white ground would be taken for paper with stains.
+void _framed(
+  Uint8List paper,
+  Uint8List picture,
+  Uint8List luma,
+  int w,
+  int h,
+  int usual,
+) {
+  final seen = Uint8List(w * h);
+  for (var start = 0; start < seen.length; start++) {
+    if (seen[start] != 0 || luma[start] < usual * .72) continue;
+    final patch = [start];
+    seen[start] = 1;
+    var left = w, right = 0, top = h, bottom = 0;
+    for (var n = 0; n < patch.length; n++) {
+      final i = patch[n], x = i % w, y = i ~/ w;
+      left = math.min(left, x);
+      right = math.max(right, x);
+      top = math.min(top, y);
+      bottom = math.max(bottom, y);
+      for (final next in [
+        if (x > 0) i - 1,
+        if (x < w - 1) i + 1,
+        if (y > 0) i - w,
+        if (y < h - 1) i + w,
+      ]) {
+        if (seen[next] != 0 || luma[next] < usual * .72) continue;
+        seen[next] = 1;
+        patch.add(next);
+      }
+    }
+    if (left == 0 || right == w - 1 || top == 0 || bottom == h - 1) continue;
+    final area = (right - left + 1) * (bottom - top + 1);
+    if (right - left < w * .12 || bottom - top < w * .12) continue;
+    if (patch.length < area * .4) continue;
+    var solid = 0;
+    for (var y = top; y <= bottom; y++) {
+      for (var x = left; x <= right; x++) {
+        if (paper[y * w + x] == 0) solid++;
+      }
+    }
+    if (solid < area * .05) continue;
+    for (var y = top; y <= bottom; y++) {
+      picture.fillRange(y * w + left, y * w + right + 1, 1);
+      paper.fillRange(y * w + left, y * w + right + 1, 0);
+    }
+  }
 }
 
 /// Where a pixel lies between the centres of two larger ones.

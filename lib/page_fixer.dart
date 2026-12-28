@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
+import 'page_bend.dart';
 import 'page_image.dart';
 import 'page_light.dart';
 
@@ -13,21 +14,39 @@ Uint8List? fixPage(Uint8List jpeg) {
   final decoded = img.decodeJpg(jpeg);
   if (decoded == null) return null;
   var page = PageImage.fromImage(decoded);
-  final paper = PaperLight.find(page);
+  var paper = PaperLight.find(page);
   if (paper == null) return null;
 
+  // The fold shows best while its shadow is still there.
+  var changed = false;
+  final small = SmallCopy(page);
+  _Cut? left, right;
+  if (!paper.isWhite) {
+    left = _findFold(small, fromRight: false);
+    right = _findFold(small, fromRight: true);
+    final single = _cut(page, small.scale, left, right);
+    final light = single == null ? null : PaperLight.find(single);
+    if (light == null) {
+      left = right = null;
+    } else {
+      page = single!;
+      paper = light;
+      changed = true;
+    }
+  }
   // Another scanner's cleanup leaves a grainy strip where a shadow was.
-  var changed = paper.isWhite && _cleanEdges(page);
+  changed = paper.isWhite && _cleanEdges(page) || changed;
   changed = paper.clean(page) || changed;
+  _clearCut(page, small.scale, left, right);
   final cropped = _cropNeighbours(page);
   if (cropped != null) {
     page = cropped;
     changed = true;
   }
   changed = _clearBorderObjects(page) || changed;
-  final bend = findBend(page.luma(), page.width, page.height);
-  if (bend != null) {
-    page = _straighten(page, bend);
+  final straight = straighten(page);
+  if (straight != null) {
+    page = straight;
     changed = true;
   }
   final lean = findLean(page.luma(), page.width, page.height);
@@ -59,17 +78,16 @@ bool _clearBorderObjects(PageImage page) {
     if (edge > near || seen[start] != 0 || soft[start] >= 243) continue;
     final patch = [start];
     seen[start] = 1;
-    var left = sx, right = sx, top = sy, bottom = sy, depth = 0;
+    var left = sx, right = sx, top = sy, bottom = sy, depth = 0, touching = 0;
     for (var n = 0; n < patch.length; n++) {
       final x = patch[n] % w, y = patch[n] ~/ w;
       left = math.min(left, x);
       right = math.max(right, x);
       top = math.min(top, y);
       bottom = math.max(bottom, y);
-      depth = math.max(
-        depth,
-        math.min(math.min(x, w - 1 - x), math.min(y, h - 1 - y)),
-      );
+      final away = math.min(math.min(x, w - 1 - x), math.min(y, h - 1 - y));
+      depth = math.max(depth, away);
+      if (away <= near) touching++;
       for (var ny = math.max(0, y - 1); ny <= math.min(h - 1, y + 1); ny++) {
         for (var nx = math.max(0, x - 1); nx <= math.min(w - 1, x + 1); nx++) {
           final i = ny * w + nx;
@@ -83,6 +101,9 @@ bool _clearBorderObjects(PageImage page) {
     // tightly cropped page is not taken for the table.
     final long = bottom - top >= w * .06 || right - left >= w * .15;
     if (depth >= reach || !long) continue;
+    // A printed line across the page only ends at the border.
+    final across = right - left > (bottom - top) * 5;
+    if (across && depth > near && touching < (right - left) * .3) continue;
     found = true;
     for (final i in patch) {
       clear[i] = 255;
@@ -172,16 +193,117 @@ typedef _Cut = ({double top, double bottom});
 /// Cuts off a strip of the neighbouring page on the left or right.
 PageImage? _cropNeighbours(PageImage page) {
   final small = SmallCopy(page);
-  final left = _findCut(small, fromRight: false);
-  final right = _findCut(small, fromRight: true);
-  if (left == null && right == null) return null;
+  return _cut(
+    page,
+    small.scale,
+    _findCut(small, fromRight: false),
+    _findCut(small, fromRight: true),
+  );
+}
 
+/// The fold: the page gets darker towards it, and the darkest place is one
+/// long, almost upright line from top to bottom.
+_Cut? _findFold(SmallCopy small, {required bool fromRight}) {
+  final w = small.width, h = small.height;
+  int index(int inward, int y) => y * w + (fromRight ? w - 1 - inward : inward);
+  int luma(int inward, int y) => small.luma[index(inward, y)];
+  final reach = (w * .16).round();
+  final firstRow = (h * .04).round(), lastRow = (h * .96).round();
+  final rows = (lastRow - firstRow + 1) ~/ 2;
+  var bestScore = 6.0;
+  _Cut? line;
+  for (var top = 3; top < reach; top++) {
+    for (
+      var bottom = math.max(3, top - 40);
+      bottom < math.min(reach, top + 41);
+      bottom++
+    ) {
+      var sum = 0;
+      var hits = 0;
+      for (var y = firstRow; y < lastRow; y += 2) {
+        final x = (top + (bottom - top) * y / h).round();
+        final step = luma(x + 2, y) - luma(x - 2, y);
+        sum += step.clamp(-12, 12);
+        if (step > 0) hits++;
+      }
+      // Letters are never dark all the way down.
+      if (sum / rows > bestScore && hits > rows * .92) {
+        bestScore = sum / rows;
+        line = (top: top.toDouble(), bottom: bottom.toDouble());
+      }
+    }
+  }
+  if (line == null) return null;
+
+  // The middle value over all rows, at a distance from the line.
+  final cut = line;
+  int usual(num away, int Function(int i) value) {
+    final values = [
+      for (var y = firstRow; y < lastRow; y += 2)
+        value(
+          index(
+            math.max(
+              0,
+              (cut.top + (cut.bottom - cut.top) * y / h + away).round(),
+            ),
+            y,
+          ),
+        ),
+    ]..sort();
+    return values[values.length ~/ 2];
+  }
+
+  int light(int i) => small.luma[i];
+  int colour(int i) {
+    final r = small.rgb[i * 3];
+    final g = small.rgb[i * 3 + 1];
+    final b = small.rgb[i * 3 + 2];
+    return math.max(r, math.max(g, b)) - math.min(r, math.min(g, b));
+  }
+
+  // A coloured bar printed along the side has a sharp edge too, but no shadow
+  // next to it, and it is not the colour of the paper.
+  final inside = w * .12;
+  if (usual(4, light) > usual(inside, light) * .95) return null;
+  if (usual(-3, colour) > usual(inside, colour) + 30) return null;
+  return (top: cut.top + 3, bottom: cut.bottom + 3);
+}
+
+double _place(_Cut? cut, int y, int height) =>
+    cut == null ? 0 : cut.top + (cut.bottom - cut.top) * y / height;
+
+/// Whitens what [_cut] drew out to the sides, in place, and the last grey of
+/// the shadow that reaches in from there.
+void _clearCut(PageImage page, int scale, _Cut? left, _Cut? right) {
   final w = page.width, h = page.height;
-  double at(_Cut? cut, int y) => cut == null
+  int width(_Cut? cut, int y) => cut == null
       ? 0
-      : (cut.top + (cut.bottom - cut.top) * y / h) * small.scale;
+      : ((_place(cut, y, h) - math.min(cut.top, cut.bottom) + 1) * scale)
+            .round();
+  for (var y = 0; y < h; y++) {
+    for (final (cut, fromRight) in [(left, false), (right, true)]) {
+      if (cut == null) continue;
+      final sure = width(cut, y);
+      for (var x = 0; x < sure + w * .05; x++) {
+        final i = (y * w + (fromRight ? w - 1 - x : x)) * 3;
+        final r = page.rgb[i], g = page.rgb[i + 1], b = page.rgb[i + 2];
+        final low = math.min(r, math.min(g, b));
+        final high = math.max(r, math.max(g, b));
+        if (x >= sure && (low < 140 || low > 252 || high - low > 30)) break;
+        page.rgb.fillRange(i, i + 3, 255);
+      }
+    }
+  }
+}
+
+/// Cuts both sides off. Where a cut is slanted, the page's own border is drawn
+/// out to the new side, so that the light there can still be measured.
+PageImage? _cut(PageImage page, int scale, _Cut? left, _Cut? right) {
+  if (left == null && right == null) return null;
+  final w = page.width, h = page.height;
+  double at(_Cut? cut, int y) => _place(cut, y, h) * scale;
   int smallest(_Cut? cut) =>
-      cut == null ? 0 : (math.min(cut.top, cut.bottom) * small.scale).round();
+      cut == null ? 0 : (math.min(cut.top, cut.bottom) * scale).round();
   final from = smallest(left), to = w - smallest(right);
   final out = Uint8List((to - from) * h * 3)
     ..fillRange(0, (to - from) * h * 3, 255);
@@ -189,13 +311,13 @@ PageImage? _cropNeighbours(PageImage page) {
     final first = math.max(from, at(left, y).round());
     final last = math.min(to, w - at(right, y).round());
     if (first >= last) continue;
-    final target = (y * (to - from) + first - from) * 3;
-    out.setRange(
-      target,
-      target + (last - first) * 3,
-      page.rgb,
-      (y * w + first) * 3,
-    );
+    for (var x = from; x < to; x++) {
+      final source = (y * w + x.clamp(first, last - 1)) * 3;
+      final target = (y * (to - from) + x - from) * 3;
+      out[target] = page.rgb[source];
+      out[target + 1] = page.rgb[source + 1];
+      out[target + 2] = page.rgb[source + 2];
+    }
   }
   return PageImage(to - from, h, out);
 }
@@ -294,182 +416,6 @@ _Cut? _findCut(SmallCopy small, {required bool fromRight}) {
 
 // ---------------------------------------------------------------------------
 // Straightening
-
-/// How far text lines are displaced vertically across the page.
-///
-/// Coordinates are relative to the page: x runs from -1 (left) to 1 (right),
-/// y from 0 (top) to 1 (bottom). Offsets are fractions of the page width.
-/// A page curling towards a book's spine bends more at one end, so tilt and
-/// curve may differ between top and bottom.
-class PageBend {
-  const PageBend(this.values);
-
-  /// Tilt at top and bottom, then curve at top and bottom, then S-curve, then
-  /// the curl next to a book's fold on the left and on the right.
-  final List<double> values;
-
-  double offset(double x, double y) {
-    final tilt = values[0] + (values[1] - values[0]) * y;
-    final curve = values[2] + (values[3] - values[2]) * y;
-    final left = math.max(0.0, -x - .4), right = math.max(0.0, x - .4);
-    return x * (tilt + x * (curve + x * values[4])) +
-        values[5] * left * left +
-        values[6] * right * right;
-  }
-
-  double get largest {
-    var result = 0.0;
-    for (final y in const [0.0, 0.5, 1.0]) {
-      for (var i = -10; i <= 10; i++) {
-        result = math.max(result, offset(i / 10, y).abs());
-      }
-    }
-    return result;
-  }
-}
-
-/// Finds the bend that makes text lines horizontal, or null when the page is
-/// already straight or has no clear lines (a photo, a blank page).
-///
-/// Straight lines pile their ink up in few pixel rows, with clean gaps in
-/// between. So the best bend is the one with the most uneven row totals.
-PageBend? findBend(Uint8List luma, int width, int height) {
-  final ink = _inkPoints(luma, width, height);
-  if (ink.x.length < 400) return null;
-
-  // Rows are measured in 1/600 of the page width.
-  const rowsPerWidth = 600.0;
-  final aspect = height / width;
-  final margin = (rowsPerWidth * 0.3).ceil();
-  final rows = Float64List((rowsPerWidth * aspect).ceil() + 2 * margin + 2);
-
-  double score(List<double> values) {
-    final bend = PageBend(values);
-    rows.fillRange(0, rows.length, 0);
-    for (var i = 0; i < ink.x.length; i++) {
-      final y = ink.y[i];
-      final first = y - bend.offset(ink.x[i], y) / aspect;
-      final flat = y - bend.offset(ink.x[i], first) / aspect;
-      final row = flat * aspect * rowsPerWidth + margin;
-      final low = row.floor();
-      if (low < 0 || low + 1 >= rows.length) continue;
-      rows[low] += low + 1 - row;
-      rows[low + 1] += row - low;
-    }
-    var sum = 0.0;
-    for (final value in rows) {
-      sum += value * value;
-    }
-    return sum;
-  }
-
-  // A plain tilt first (up to about 9 degrees), then the finer shape.
-  final flatScore = score(const [0, 0, 0, 0, 0, 0, 0]);
-  var best = <double>[0, 0, 0, 0, 0, 0, 0];
-  var bestScore = flatScore;
-  void attempt(List<double> values) {
-    final value = score(values);
-    if (value > bestScore) {
-      bestScore = value;
-      best = values;
-    }
-  }
-
-  for (var top = -20; top <= 20; top++) {
-    for (var bottom = top - 8; bottom <= top + 8; bottom++) {
-      if (bottom.abs() > 20) continue;
-      attempt([top * .004, bottom * .004, 0, 0, 0, 0, 0]);
-    }
-  }
-  const limits = [.09, .09, .04, .04, .04, .12, .12];
-  // Curl reaches its full height only at the very side of the page.
-  const sizes = [1, 1, 1, 1, 1, 3, 3];
-  for (final step in const [.004, .002, .001, .0005]) {
-    for (var round = 0; round < 12; round++) {
-      final before = bestScore;
-      for (var i = 0; i < best.length; i++) {
-        for (final delta in [-step * sizes[i], step * sizes[i]]) {
-          final value = best[i] + delta;
-          if (value.abs() <= limits[i]) attempt([...best]..[i] = value);
-        }
-      }
-      if (bestScore == before) break;
-    }
-  }
-
-  final bend = PageBend(best);
-  if (bestScore < flatScore * 1.15 || bend.largest < .003) return null;
-  return bend;
-}
-
-typedef _Ink = ({Float64List x, Float64List y});
-
-/// Dark strokes on lighter paper, away from the page's edges.
-_Ink _inkPoints(Uint8List luma, int width, int height) {
-  final scale = math.max(1, (width / 700).round());
-  final w = width ~/ scale, h = height ~/ scale;
-  final small = Uint8List(w * h);
-  for (var y = 0; y < h; y++) {
-    for (var x = 0; x < w; x++) {
-      var sum = 0;
-      for (var dy = 0; dy < scale; dy++) {
-        for (var dx = 0; dx < scale; dx++) {
-          sum += luma[(y * scale + dy) * width + x * scale + dx];
-        }
-      }
-      small[y * w + x] = sum ~/ (scale * scale);
-    }
-  }
-
-  final around = boxMean(small, w, h, 12);
-  final xs = <double>[], ys = <double>[];
-  final edgeX = (w * .05).round(), edgeY = (h * .02).round();
-  for (var y = edgeY; y < h - edgeY; y++) {
-    for (var x = edgeX; x < w - edgeX; x++) {
-      final i = y * w + x;
-      if (small[i] < around[i] - 30) {
-        xs.add(2 * (x + .5) / w - 1);
-        ys.add((y + .5) / h);
-      }
-    }
-  }
-  // Enough points for a sure answer, few enough to be quick on a phone.
-  final skip = (xs.length / 25000).ceil().clamp(1, 1 << 30);
-  final count = xs.length ~/ skip;
-  final random = math.Random(1);
-  final outX = Float64List(count), outY = Float64List(count);
-  for (var i = 0; i < count; i++) {
-    final pick = i * skip + random.nextInt(skip);
-    outX[i] = xs[pick];
-    outY[i] = ys[pick];
-  }
-  return (x: outX, y: outY);
-}
-
-PageImage _straighten(PageImage page, PageBend bend) {
-  final w = page.width, h = page.height;
-  // Extra white rows, so that nothing is cut off at the top or bottom.
-  final extra = (bend.largest * w).ceil();
-  final outHeight = h + 2 * extra;
-  final out = Uint8List(w * outHeight * 3)
-    ..fillRange(0, w * outHeight * 3, 255);
-  for (var row = 0; row < outHeight; row++) {
-    final y = (row - extra) / h;
-    for (var x = 0; x < w; x++) {
-      final from =
-          row - extra + bend.offset(2 * (x + .5) / w - 1, y.clamp(0, 1)) * w;
-      final low = from.floor();
-      if (low < 0 || low + 1 >= h) continue;
-      final part = from - low;
-      final a = (low * w + x) * 3, b = a + w * 3, o = (row * w + x) * 3;
-      for (var c = 0; c < 3; c++) {
-        out[o + c] = (page.rgb[a + c] * (1 - part) + page.rgb[b + c] * part)
-            .round();
-      }
-    }
-  }
-  return PageImage(w, outHeight, out);
-}
 
 /// How the sides of the text lean: pixels to the right for every pixel down.
 class PageLean {

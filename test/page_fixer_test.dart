@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:belge_tarayici/page_bend.dart';
 import 'package:belge_tarayici/page_fixer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -36,12 +37,16 @@ img.Image _text({double top = 0, double bottom = 0}) {
   return image;
 }
 
+/// How far a mark stands below its line. Never a slope over several marks,
+/// because that looks like the lines of a curled page.
+double _wave(int x, int line) => ((x + 13 * line) * 7919 % 101 % 9).toDouble();
+
 /// A straight column of lines between [left] and [right].
 img.Image _column(int left, int right) {
   final page = _paper();
   for (var line = 120; line < _height - 120; line += 36) {
     for (var x = left; x < right; x += 4) {
-      _dot(page, x, line + x % 9, 30);
+      _dot(page, x, line + _wave(x, line), 30);
     }
   }
   return page;
@@ -71,6 +76,129 @@ void main() {
     expect(fixed.width, _width);
     expect(fixed.height, greaterThan(_height));
     expect(findBend(_luma(fixed), fixed.width, fixed.height), isNull);
+  });
+
+  /// [_text] on a page whose right side sinks into the fold: the lines run
+  /// together there, and the letters get narrower.
+  img.Image curled() {
+    final flat = _text();
+    final page = _paper();
+    for (var x = 0; x < _width; x++) {
+      final near = math.max(0, x / _width - .75) / .25;
+      final shrink = 1 - .16 * near * near;
+      for (var y = 0; y < _height; y++) {
+        final from = _height / 2 + (y - _height / 2) / shrink;
+        if (from < 0 || from >= _height - 1) continue;
+        page.setPixel(x, y, flat.getPixelInterpolate(x, from));
+      }
+    }
+    return page;
+  }
+
+  /// How much darker the lines are than the gaps between them, near the right
+  /// side of the page.
+  double clearness(img.Image page) {
+    final rows = [
+      for (var y = 100; y < page.height - 100; y++)
+        () {
+          var dark = 0;
+          for (var x = page.width - 200; x < page.width - 60; x++) {
+            if (page.getPixel(x, y).luminance < 150) dark++;
+          }
+          return dark;
+        }(),
+    ];
+    final empty = rows.where((dark) => dark < 4).length;
+    return empty / rows.length;
+  }
+
+  test('straightens lines that curl into the fold', () {
+    final page = curled();
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    expect(clearness(page), lessThan(.65));
+    expect(clearness(fixed), greaterThan(.72));
+    // Squeezed letters get some of their width back.
+    expect(fixed.width, greaterThan(_width + 5));
+  });
+
+  img.Image shaded(img.Image page, double Function(int x) light) {
+    for (final pixel in page) {
+      final part = light(pixel.x);
+      pixel.setRgb(pixel.r * part, pixel.g * part, pixel.b * part);
+    }
+    return page;
+  }
+
+  test('cuts at the shadow of the fold', () {
+    final page = _column(90, 640);
+    for (var line = 150; line < 950; line += 36) {
+      for (var x = 760; x < _width - 3; x += 4) {
+        _dot(page, x, line + _wave(x, line), 30);
+      }
+    }
+    // Darkest at 740, and lighter again on the next page.
+    shaded(page, (x) => x < 740 ? .82 - .3 * math.pow(x / 740, 6) : .75);
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    expect(fixed.width, inInclusiveRange(680, 745));
+    expect(_inkCount(fixed), closeTo(_inkCount(_column(90, 640)), 1500));
+    for (var y = 50; y < _height - 50; y += 50) {
+      expect(fixed.getPixel(fixed.width - 8, y).luminance, greaterThan(245));
+    }
+  });
+
+  test('keeps a coloured bar printed along the side', () {
+    final page = _column(90, 640);
+    for (final pixel in page) {
+      if (pixel.x >= 740) pixel.setRgb(90, 150, 220);
+    }
+    shaded(page, (x) => .8);
+    final fixed = fixPage(_jpeg(page));
+    if (fixed != null) {
+      final shown = img.decodeJpg(fixed)!;
+      expect(shown.width, greaterThan(_width - 30));
+    }
+  });
+
+  test('keeps pale colours of a photo in a thin frame', () {
+    final page = _text();
+    img.fillRect(
+      page,
+      x1: 200,
+      y1: 200,
+      x2: 600,
+      y2: 500,
+      color: img.ColorRgb8(0, 0, 0),
+    );
+    img.fillRect(
+      page,
+      x1: 206,
+      y1: 206,
+      x2: 594,
+      y2: 494,
+      color: img.ColorRgb8(255, 255, 255),
+    );
+    img.fillRect(
+      page,
+      x1: 260,
+      y1: 260,
+      x2: 340,
+      y2: 460,
+      color: img.ColorRgb8(60, 70, 120),
+    );
+    // A white blouse in front of white.
+    img.fillRect(
+      page,
+      x1: 400,
+      y1: 260,
+      x2: 480,
+      y2: 460,
+      color: img.ColorRgb8(238, 236, 230),
+    );
+    shaded(page, (x) => .75);
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    final blouse = fixed.getPixel(440, 360).luminance;
+    expect(blouse, inInclusiveRange(222, 246));
+    expect(fixed.getPixel(540, 360).luminance - blouse, greaterThan(8));
   });
 
   test('leaves straight, blank and photo-like pages alone', () {
@@ -109,7 +237,7 @@ void main() {
     final page = _column(60, 560);
     for (var line = 150; line < 950; line += 36) {
       for (var x = 700; x < _width - 3; x += 4) {
-        _dot(page, x, line + x % 9, 30);
+        _dot(page, x, line + _wave(x, line), 30);
       }
     }
     final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
@@ -154,10 +282,10 @@ void main() {
     final page = _column(60, 640);
     for (var line = 120; line < _height - 120; line += 36) {
       for (var x = 720; x < _width - 3; x += 4) {
-        if (line % 72 == 48) _dot(page, x, line + x % 9, 30);
+        if (line % 72 == 48) _dot(page, x, line + _wave(x, line), 30);
       }
       for (var x = 640; x < 720; x += 4) {
-        if (line % 72 != 48) _dot(page, x, line + x % 9, 30);
+        if (line % 72 != 48) _dot(page, x, line + _wave(x, line), 30);
       }
     }
     final fixed = fixPage(_jpeg(page));
