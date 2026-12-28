@@ -325,8 +325,8 @@ void main() {
     );
     expect(merge('çocuk+kendi', read('kendi:95')), 'çocuk+kendi');
     expect(
-      merge('sayılma. her', read('sayıl:96 ma.:95 her:96')),
-      'sayılma. her',
+      merge('sayılma. Her', read('sayıl:96 ma.:95 Her:96')),
+      'sayılma. Her',
     );
   });
 
