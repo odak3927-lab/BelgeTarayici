@@ -118,7 +118,13 @@ class PaperLight {
 
     follow();
     _dropIslands(paper, w, h);
-    final picture = _pictures(paper, light, w, h, usual, colourless);
+    // How much the ground changes between two places.
+    double change(int a, int b) => [
+      (light[a] - light[b]).abs() / usual,
+      (redness(a) - redness(b)).abs(),
+      (blueness(a) - blueness(b)).abs(),
+    ].reduce(math.max);
+    final picture = _pictures(paper, light, w, h, usual, colourless, change);
     _framed(paper, picture, small.luma, w, h, usual);
 
     // A picture without a paper margin is no document.
@@ -349,6 +355,7 @@ Uint8List _pictures(
   int h,
   int usual,
   bool Function(int i, double limit) colourless,
+  double Function(int a, int b) change,
 ) {
   final picture = Uint8List(w * h);
   final boxes = <(int, int, int, int)>[];
@@ -378,6 +385,12 @@ Uint8List _pictures(
     }
     if (right - left < w * .05 || bottom - top < w * .05) continue;
     if (patch.length < w * w * .004) continue;
+    if (_fadesOut(patch, paper, light, w, h, usual, change)) {
+      for (final i in patch) {
+        paper[i] = 1;
+      }
+      continue;
+    }
     final atBorder = left <= 1 || right >= w - 2 || top <= 1 || bottom >= h - 2;
     if (atBorder && plain > patch.length * .9) {
       final levels = [for (final i in patch) light[i]]..sort();
@@ -434,6 +447,38 @@ Uint8List _pictures(
     }
   }
   return picture;
+}
+
+/// Whether [patch] is light and turns into the paper around it bit by bit. That
+/// is paper on which the light has another colour, as near the fold of a book.
+/// Everything printed, however pale, begins with a jump.
+bool _fadesOut(
+  List<int> patch,
+  Uint8List paper,
+  Uint8List light,
+  int w,
+  int h,
+  int usual,
+  double Function(int a, int b) change,
+) {
+  var pale = 0;
+  for (final i in patch) {
+    if (light[i] > usual * .72) pale++;
+  }
+  if (pale < patch.length * .95) return false;
+  const reach = 3;
+  final jumps = <double>[];
+  for (final i in patch) {
+    final x = i % w, y = i ~/ w;
+    if (x < reach || x >= w - reach || y < reach || y >= h - reach) continue;
+    for (final step in [1, -1, w, -w]) {
+      if (paper[i + step] == 0) continue;
+      jumps.add(change(i - step * reach, i + step * reach));
+    }
+  }
+  if (jumps.length < 20) return false;
+  jumps.sort();
+  return jumps[jumps.length ~/ 2] < .025 && jumps[jumps.length * 9 ~/ 10] < .06;
 }
 
 /// Marks what stands within a printed frame as a picture, unless it is only

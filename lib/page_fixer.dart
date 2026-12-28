@@ -50,6 +50,7 @@ PageImage? cleanPage(PageImage page) {
   }
   changed = _clearBorderObjects(page) || changed;
   changed = _clearPaleMarks(page) || changed;
+  changed = _clearSideLines(page) || changed;
   final straight = straighten(page);
   if (straight != null) {
     page = straight;
@@ -105,7 +106,13 @@ bool _clearBorderObjects(PageImage page) {
     }
     // Measured along the border, so that a word that ends at the border of a
     // tightly cropped page is not taken for the table.
-    final long = bottom - top >= w * .06 || right - left >= w * .15;
+    final high = bottom - top;
+    // Taller than any letter, and upright: a piece of the paper's edge.
+    final upright =
+        high >= w * .028 &&
+        right - left < high * .35 &&
+        math.min(left, w - 1 - right) <= near;
+    final long = high >= w * .06 || right - left >= w * .15 || upright;
     if (depth >= reach || !long) continue;
     // A printed line across the page only ends at the border.
     final across = right - left > (bottom - top) * 5;
@@ -196,6 +203,96 @@ bool _clearPaleMarks(PageImage page) {
       for (var y = top; y < top + scale; y++) {
         final row = (y * page.width + left) * 3;
         page.rgb.fillRange(row, row + scale * 3, 255);
+      }
+    }
+  }
+  return found;
+}
+
+/// Whitens the thin line that the edge of the paper, or of the pages below it,
+/// leaves at the left or right side, in place.
+///
+/// Nothing stands between such a line and the border, and nothing but white is
+/// next to it. The side of a table is joined to lines across, so it is kept.
+bool _clearSideLines(PageImage page) {
+  final scale = math.max(1, (page.width / 400).round());
+  final w = page.width ~/ scale, h = page.height ~/ scale;
+  final deep = (w * .055).round(), wide = (w * .04).round();
+  final thick = math.max(3, (w * .008).round());
+  final shortest = (h * .06).round();
+  var found = false;
+  for (final fromRight in [false, true]) {
+    // Every small pixel by its darkest page pixel: the line may be very thin.
+    bool ink(int inward, int y) {
+      final x = fromRight ? w - 1 - inward : inward;
+      for (var py = y * scale; py < (y + 1) * scale; py++) {
+        for (var px = x * scale; px < (x + 1) * scale; px++) {
+          if (page.rgb[(py * page.width + px) * 3 + 1] < 215) return true;
+        }
+      }
+      return false;
+    }
+
+    final first = Int32List(h)..fillRange(0, h, -1);
+    final width = Int32List(h);
+    // Rows with something else right next to it, as in writing or a table.
+    final beside = Uint8List(h);
+    for (var y = 0; y < h; y++) {
+      for (var d = 0; d < deep; d++) {
+        if (!ink(d, y)) continue;
+        var end = d + 1;
+        while (end < d + wide && ink(end, y)) {
+          end++;
+        }
+        first[y] = d;
+        width[y] = end - d;
+        for (var next = end; next < d + wide; next++) {
+          if (ink(next, y)) beside[y] = 1;
+        }
+        break;
+      }
+    }
+    // The straight line that most rows are on.
+    var best = 0, bestTop = 0, bestLean = 0.0;
+    for (var step = -20; step <= 20; step++) {
+      final lean = step * .003;
+      final votes = <int, int>{};
+      for (var y = 0; y < h; y++) {
+        if (first[y] < 0 || width[y] > thick) continue;
+        final top = (first[y] - lean * y).round();
+        votes[top] = (votes[top] ?? 0) + 1;
+      }
+      for (final MapEntry(key: top, value: count) in votes.entries) {
+        final near = count + (votes[top - 1] ?? 0) + (votes[top + 1] ?? 0);
+        if (near <= best) continue;
+        best = near;
+        bestTop = top;
+        bestLean = lean;
+      }
+    }
+    if (best < shortest) continue;
+    bool on(int y) =>
+        first[y] >= 0 && (first[y] - bestTop - bestLean * y).abs() <= 2;
+    final rows = [
+      for (var y = 0; y < h; y++)
+        if (on(y)) y,
+    ];
+    final others = rows.where((y) => beside[y] != 0 || width[y] > thick);
+    // A thin line may have gaps. Letters below each other have more of them.
+    if (others.length > rows.length * .1 ||
+        rows.any((y) => width[y] >= wide) ||
+        rows.length < (rows.last - rows.first) * .4) {
+      continue;
+    }
+    found = true;
+    for (var y = 0; y < h; y++) {
+      if (!on(y) || width[y] > thick) continue;
+      final cells = math.min(w, first[y] + width[y] + 1);
+      for (var py = y * scale; py < (y + 1) * scale; py++) {
+        final from = fromRight ? (w - cells) * scale : 0;
+        final to = fromRight ? page.width : cells * scale;
+        final row = py * page.width;
+        page.rgb.fillRange((row + from) * 3, (row + to) * 3, 255);
       }
     }
   }

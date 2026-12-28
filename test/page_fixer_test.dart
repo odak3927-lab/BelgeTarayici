@@ -352,6 +352,75 @@ void main() {
     expect(kept == null ? 540 : ink(img.decodeJpg(kept)!), greaterThan(400));
   });
 
+  test('removes the line of the paper edge at the side, not a table', () {
+    img.Image page({required bool table}) {
+      final page = _column(90, 640);
+      for (var y = 60; y < 1050; y++) {
+        // The edge is so thin that it is seen in pieces.
+        if (!table && y % 40 > 27) continue;
+        page.setPixelRgb(776 - y ~/ 100, y, 40, 40, 60);
+      }
+      if (table) {
+        for (var y = 60; y < 1050; y += 90) {
+          for (var x = 60; x < 776 - y ~/ 100; x++) {
+            page.setPixelRgb(x, y, 40, 40, 60);
+          }
+        }
+      }
+      return page;
+    }
+
+    int ink(img.Image page) =>
+        _inkCount(img.copyCrop(page, x: 760, y: 0, width: 40, height: 1100));
+    final cleaned = img.decodeJpg(fixPage(_jpeg(page(table: false)))!)!;
+    expect(ink(cleaned), 0);
+    expect(_inkCount(cleaned), closeTo(_inkCount(_column(90, 640)), 1500));
+    final kept = fixPage(_jpeg(page(table: true)));
+    expect(kept == null ? 990 : ink(img.decodeJpg(kept)!), greaterThan(800));
+  });
+
+  test('keeps a column of writing close to the side', () {
+    final page = _column(12, 640);
+    final fixed = fixPage(_jpeg(page));
+    if (fixed != null) {
+      expect(
+        _inkCount(img.decodeJpg(fixed)!),
+        closeTo(_inkCount(page), _inkCount(page) * .06),
+      );
+    }
+  });
+
+  test('whitens paper on which the light changes its colour', () {
+    img.Image page({required bool printed}) {
+      final page = _column(150, 700);
+      for (final pixel in page) {
+        final across = ((pixel.x - 130) / 110).abs();
+        final down = ((pixel.y - 700) / 260).abs();
+        final near = math.max(0.0, 1 - math.max(across, down));
+        // Printed colour begins all at once, light does so bit by bit.
+        final tint = printed
+            ? (near > .3 ? .07 : 0.0)
+            : .09 * math.min(1.0, near * 1.6);
+        pixel.setRgb(
+          pixel.r * .75 * (1 - tint),
+          pixel.g * .75,
+          pixel.b * .75 * (1 + tint / 3),
+        );
+      }
+      return page;
+    }
+
+    num red(img.Image page) => page.getPixel(110, 700).r;
+    expect(
+      red(img.decodeJpg(fixPage(_jpeg(page(printed: false)))!)!),
+      greaterThan(250),
+    );
+    expect(
+      red(img.decodeJpg(fixPage(_jpeg(page(printed: true)))!)!),
+      lessThan(246),
+    );
+  });
+
   test('removes a grainy strip but keeps writing next to it', () {
     final page = _text();
     final random = math.Random(5);

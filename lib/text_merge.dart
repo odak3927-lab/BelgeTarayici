@@ -228,6 +228,18 @@ List<String>? _regroup(
       next != null &&
       _startsLow.hasMatch(next);
   final after = speck ? '' : mine.last.after;
+  // A name whose apostrophe the first reading took for a gap.
+  if (mine.length == 2 &&
+      second.length == 1 &&
+      confidence >= 75 &&
+      mine.first.after.isEmpty &&
+      mine.last.before.isEmpty &&
+      _lowercase.hasMatch(mine.last.core) &&
+      _name.hasMatch(whole) &&
+      whole.replaceAll(_anyQuote, '') ==
+          '${mine.first.core}${mine.last.core}') {
+    return ['$before$whole$after'];
+  }
   if (mine.skip(1).any((word) => word.before.isNotEmpty) ||
       mine.take(mine.length - 1).any((word) => word.after.isNotEmpty) ||
       !mine.every((word) => _letters.hasMatch(word.core)) ||
@@ -253,6 +265,22 @@ List<String>? _regroup(
         : null;
   }
   if (!other.every((word) => _letters.hasMatch(word.core))) return null;
+
+  // Often written as one word, which the list therefore has.
+  if (second.length == 2 &&
+      confidence >= 85 &&
+      difference <= .25 &&
+      other.last.core == 'şey') {
+    return ['$before${other.first.core}', 'şey$after'];
+  }
+
+  // A letter that the second reading cut off: "yargıçlar ı". Of all words, only
+  // "o" is that short.
+  if (mine.length == 1 &&
+      whole == joined &&
+      other.any((word) => word.core.length == 1 && word.core != 'o')) {
+    return [first.first];
+  }
 
   // Pieces of a word that the first reading has whole.
   if (mine.length == 1 &&
@@ -349,6 +377,7 @@ String _better(
   return '${opens ? '"' : word.before}$core$after';
 }
 
+final _name = RegExp(r"^\p{Lu}[\p{L}-]+['’]\p{Ll}{1,4}$", unicode: true);
 final _dotted = RegExp(r'^[ÖÜ]\p{Ll}', unicode: true);
 final _wholeRange = RegExp(r'^\d{1,2}[-–—]\d{1,2}$');
 final _brokenRange = RegExp(r'^[lIıJ1]?[-–—][\dJlI]{0,2}$');
@@ -386,6 +415,13 @@ String _betterCore(
         : first;
   }
   if (first.contains('.')) return first;
+  if (!known.contains(second)) {
+    final name = _withForeign(first, second);
+    if (name != null) return name;
+  }
+  // The second half of a broken word. No Turkish word begins with "ğ", so the
+  // second reading takes it for a "g".
+  if (first.startsWith('ğ') && second == 'g${first.substring(1)}') return first;
   if (TurkishWords.lowercase(first) == TurkishWords.lowercase(second)) {
     return _strangeCase.hasMatch(first) ? second : first;
   }
@@ -395,7 +431,16 @@ String _betterCore(
   if (isWord && !wasWord) {
     return difference <= (confidence >= 80 ? .5 : .35) ? second : first;
   }
-  if (wasWord && !isWord) return first;
+  if (wasWord && !isWord) {
+    // A thin last letter fades: "genelkurmay" for "genelkurmayı".
+    return confidence >= 90 &&
+            second.length == first.length + 1 &&
+            second.startsWith(first) &&
+            _vowelEnd.hasMatch(second) &&
+            _isWord(second, known)
+        ? second
+        : first;
+  }
   if (wasWord) {
     // Letters at the edge of a line are easily cut off.
     if (first.length > second.length && first.contains(second)) return first;
@@ -414,6 +459,30 @@ String _betterCore(
   final enough = difference == 0 && _marks(second) > _marks(first) ? 60 : 80;
   return difference <= .35 && confidence >= enough ? second : first;
 }
+
+/// The [second] reading of a name with the letters that it does not know, but
+/// the first one saw: "Picquart", "Morès". Null when there are none, or when
+/// the readings differ elsewhere too.
+String? _withForeign(String first, String second) {
+  if (first.length != second.length || !_unknownLetter.hasMatch(first)) {
+    return null;
+  }
+  final out = StringBuffer();
+  for (var i = 0; i < first.length; i++) {
+    if (_unknownLetter.hasMatch(first[i])) {
+      out.write(first[i]);
+    } else if (_plain(first[i]) == _plain(second[i])) {
+      out.write(second[i]);
+    } else {
+      return null;
+    }
+  }
+  return out.toString();
+}
+
+final _vowelEnd = RegExp(r'[ıiuü]$');
+
+final _unknownLetter = RegExp('[qàáäèéêëîïôœùûßæøå]', caseSensitive: false);
 
 final _digit = RegExp(r'\d');
 
@@ -473,6 +542,13 @@ String? joinBroken(List<String> end, List<String> start, TurkishWords known) {
     }
   }
   if (!hyphen) return null;
+  // At the start of a line, an "l" gets lost and "rı" is read as an "n".
+  for (final (a, b) in pairs) {
+    if (a.endsWith('yor') && b.startsWith('ar')) return '$before${a}l$b$after';
+    if (!b.startsWith('n')) continue;
+    final whole = '${a}rı${b.substring(1)}';
+    if (known.contains(whole)) return '$before$whole$after';
+  }
   final second = seconds.firstWhere(
     (word) => _startsLow.hasMatch(word.core) && like(word, seconds.first),
     orElse: () => seconds.first,
@@ -582,7 +658,7 @@ String _betterEnd(String first, String second, String? next) {
 final _stop = RegExp(r'^[.,;:]$');
 final _goesOn = RegExp(r'^[\p{Ll}\d]', unicode: true);
 final _hasLetter = RegExp(r'\p{L}', unicode: true);
-final _strangeCase = RegExp(r'\p{Ll}\p{Lu}', unicode: true);
+final _strangeCase = RegExp(r'\p{Ll}\p{Lu}|\p{Lu}I\p{Ll}', unicode: true);
 final _innerMark = RegExp('\\p{L}["“”„\'’]+\\p{L}', unicode: true);
 final _anyQuote = RegExp('["“”„\'’]');
 

@@ -373,6 +373,78 @@ void main() {
     );
   });
 
+  test('keeps foreign letters that only the first reading knows', () {
+    expect(
+      merge('Albay Picquart', read('Albay:97 Picguart:93')),
+      'Albay Picquart',
+    );
+    expect(
+      merge("Yarbay Picquart'in", read("Yarbay:97 Picguart'ın:93")),
+      "Yarbay Picquart'ın",
+    );
+    expect(merge("de Morès'in", read("de:93 Morös'in:92")), "de Morès'in");
+  });
+
+  test('puts the apostrophe of a name back', () {
+    expect(
+      merge(
+        "Scheurer-Kestner in adalet",
+        read("Scheurer-Kestner'in:76 adalet:97"),
+      ),
+      "Scheurer-Kestner'in adalet",
+    );
+  });
+
+  test('writes "hiçbir şey" as two words when it is printed so', () {
+    final known = TurkishWords.of(['hiçbirşey', 'hiçbir', 'şey']);
+    for (final line in ['hiçbirşey', 'hiçbir gey']) {
+      expect(
+        mergeReadings(line, read('hiçbir:94 şey:95'), known),
+        'hiçbir şey',
+      );
+    }
+    expect(
+      mergeReadings('hiçbirşey', read('hiçbirşey:95'), known),
+      'hiçbirşey',
+    );
+  });
+
+  test('reads a large I after a capital as a small ı', () {
+    expect(merge('KIsa süre', read('Kısa:97 süre:96')), 'Kısa süre');
+    expect(merge('KISA', read('Kısa:97')), 'KISA');
+  });
+
+  test('keeps a word whole of which a letter was cut off', () {
+    final known = TurkishWords.of(['yargıçlar', 'etkiledi']);
+    expect(
+      mergeReadings(
+        'yargıçları etkiledi',
+        read('yargıçlar:97 ı:45 etkiledi:97'),
+        known,
+      ),
+      'yargıçları etkiledi',
+    );
+  });
+
+  test('puts back a thin last letter', () {
+    final known = TurkishWords.of(['genelkurmay']);
+    expect(
+      mergeReadings('genelkurmay', read('genelkurmayı:93'), known),
+      'genelkurmayı',
+    );
+    expect(
+      mergeReadings('genelkurmay', read('genelkurmayı:70'), known),
+      'genelkurmay',
+    );
+  });
+
+  test('repairs the lost start of a line in a broken word', () {
+    final known = TurkishWords.of(['çocukları', 'oldugunu', 'olduğunu']);
+    expect(joinBroken(['çocukla-'], ['n'], known), 'çocukları');
+    expect(joinBroken(['saklıyor-'], ['ar.'], known), 'saklıyorlar.');
+    expect(merge('ğunu açtı', read('gunu:90 açtı:95')), 'ğunu açtı');
+  });
+
   test('loses no word when a pencil line joins two', () {
     expect(
       merge('çocuk_kendi. Genç', read('kendi.:95 Genç:95')),
