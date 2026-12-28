@@ -49,7 +49,15 @@ Future<Uint8List?> _fixPage(String path) async {
     return fixed == null ? null : await encodeOnPhone(fixed, 94);
   } catch (error) {
     debugPrint('Fixing with Android failed: $error');
-    return Isolate.run(() async => fixPage(await File(path).readAsBytes()));
+  }
+  try {
+    return await Isolate.run(
+      () async => fixPage(await File(path).readAsBytes()),
+    );
+  } catch (error) {
+    // This page stays as it was scanned; the others are still corrected.
+    debugPrint('Fixing a page failed: $error');
+    return null;
   }
 }
 

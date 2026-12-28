@@ -537,7 +537,7 @@ String? joinBroken(List<String> end, List<String> start, TurkishWords known) {
       if (hyphen ||
           stop ||
           ('$a$b'.length >= 6 && !(known.contains(a) && known.contains(b)))) {
-        return '$before$a$b$after';
+        return '$before${_softG('$a$b', known)}$after';
       }
     }
   }
@@ -557,6 +557,23 @@ String? joinBroken(List<String> end, List<String> start, TurkishWords known) {
   final word = '${firsts.first.core}${second.core}';
   return '$before${_oneLetter(word, known) ?? word}$after';
 }
+
+/// "olduğunu" for "oldugunu", which the list has as well.
+String _softG(String word, TurkishWords known) {
+  final soft = word.replaceFirstMapped(
+    _hardG,
+    (match) => '${match[1]}ğ${match[2]}',
+  );
+  return known.contains(soft) ? soft : word;
+}
+
+final _hardG = RegExp('([dt][ıiuü])g([ıiuü])');
+
+/// A suffix cannot be without a vowel: "Avrupa'y1".
+final _oneAsVowel = RegExp(
+  "(?<=\\p{Ll}['’][ynsdtl])1(?=[.,;:!?]?\$)",
+  unicode: true,
+);
 
 /// Whether the list has [word], or has it without its last suffix.
 bool _isWord(String word, TurkishWords known) {
@@ -721,6 +738,7 @@ final _gluedRange = RegExp(
 String _restoreLetters(String text, TurkishWords known) {
   if (text == 'Örneğin.') return 'Örneğin,';
   if (text.endsWith(',.')) text = text.substring(0, text.length - 1);
+  text = text.replaceFirst(_oneAsVowel, 'ı');
   // The list has it, but in Turkish it is a "yeni" with a faded tail.
   if (text == 'veni') return 'yeni';
   if (text == 'ye') return 've';

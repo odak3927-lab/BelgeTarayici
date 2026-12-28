@@ -550,10 +550,11 @@ List<img.Point> exactCorners(
 ) {
   const wide = _wide, high = _high;
   final view = CardView(corners);
-  final top = _exactEdges(wide, (a, d) => seen(a, d));
-  final bottom = _exactEdges(wide, (a, d) => seen(a, high - d));
-  final left = _exactEdges(high, (a, d) => seen(d, a));
-  final right = _exactEdges(high, (a, d) => seen(wide - d, a));
+  final table = _Table(seen);
+  final top = _exactEdges(wide, table, (a, d) => seen(a, d));
+  final bottom = _exactEdges(wide, table, (a, d) => seen(a, high - d));
+  final left = _exactEdges(high, table, (a, d) => seen(d, a));
+  final right = _exactEdges(high, table, (a, d) => seen(wide - d, a));
 
   math.Point<double> corner(
     _Line row,
@@ -618,11 +619,108 @@ List<img.Point> exactCorners(
   ];
 }
 
+/// What the table around the card looks like. The grain of wood and the shadow
+/// beside a card make lines that are as clear as the edge of the card.
+class _Table {
+  _Table(this._seen) {
+    const out = _outward - 5;
+    for (var step = 0; step < 30; step += 3) {
+      final d = (step - out).toDouble();
+      for (var a = 0.0; a <= 1; a += .02) {
+        _add(a * _wide, d);
+        _add(a * _wide, _high - d);
+        _add(d, a * _high);
+        _add(_wide - d, a * _high);
+      }
+    }
+    for (var c = 0; c < 3; c++) {
+      _usual[c] /= _count;
+      _spread[c] = math.sqrt(
+        math.max(0, _spread[c] / _count - _usual[c] * _usual[c]),
+      );
+    }
+  }
+
+  final (int, int, int) Function(double x, double y) _seen;
+  final _usual = Float64List(3), _spread = Float64List(3);
+  var _count = 0;
+
+  void _add(double x, double y) {
+    final (r, g, b) = _seen(x, y);
+    for (final (c, value) in [r, g, b].indexed) {
+      _usual[c] += value;
+      _spread[c] += value * value;
+    }
+    _count++;
+  }
+
+  /// How much speaks against [line] being the edge of the card, from 0 to 1,
+  /// because the table goes on inside of it.
+  double doubt(
+    _Line line,
+    int length,
+    (int, int, int) Function(double along, double depth) at,
+  ) {
+    // A plain table has no lines, and a card of the same colour may lie on it.
+    final grain = ((_spread.reduce(math.max) - 6) / 6).clamp(0.0, 1.0);
+    const samples = 40;
+    var table = 0, shadow = 0;
+    for (var s = 0; s < samples; s++) {
+      final part = .1 + .8 * s / (samples - 1);
+      final along = length * part, depth = line.at(part);
+      List<double> mean(int from, int to) {
+        final sum = [0.0, 0.0, 0.0];
+        for (var d = from; d < to; d++) {
+          final (r, g, b) = at(along, depth + d);
+          sum[0] += r;
+          sum[1] += g;
+          sum[2] += b;
+        }
+        return [for (final value in sum) value / (to - from)];
+      }
+
+      final inside = mean(3, 11);
+      var same = true;
+      for (var c = 0; c < 3; c++) {
+        final apart = (inside[c] - _usual[c]).abs();
+        if (apart > 1.5 * _spread[c] + 8) same = false;
+      }
+      if (same) table++;
+      if (_isShadow(mean(3, 7))) {
+        // A shadow ends at the card, which is brighter.
+        for (var d = 7; d < 40; d += 3) {
+          final further = mean(d, d + 4);
+          if (further.reduce(math.max) > inside.reduce(math.max) + 50) {
+            shadow++;
+            break;
+          }
+        }
+      }
+    }
+    return math.max(
+      grain * .8 * table / samples,
+      shadow > samples * .6 ? .4 : 0,
+    );
+  }
+
+  /// The colour of the table, only darker.
+  bool _isShadow(List<double> colour) {
+    final light =
+        colour.reduce((a, b) => a + b) / _usual.reduce((a, b) => a + b);
+    if (light > .8) return false;
+    for (var c = 0; c < 3; c++) {
+      if ((colour[c] - light * _usual[c]).abs() > 14) return false;
+    }
+    return true;
+  }
+}
+
 /// The clearest straight edges near one side of the card, in distance inwards
 /// from that side, with a strength from 0 to 1. The side as it is comes last,
 /// for when nothing is seen.
 List<_Line> _exactEdges(
   int length,
+  _Table table,
   (int, int, int) Function(double along, double depth) at,
 ) {
   const samples = 60, near = 4;
@@ -702,7 +800,19 @@ List<_Line> _exactEdges(
           }
         }
         // From a certain clearness on, edges are equally good.
-        return _Line(best.from, best.to, math.min(1, line.strength / 12));
+        final clear = math.min(1.0, line.strength / 12);
+        final doubt = table.doubt(best, length, at);
+        // A line that touches a much clearer one at one end is that one, askew.
+        final askew = apart.any((other) {
+          final ends = [
+            (other.from - line.from).abs(),
+            (other.to - line.to).abs(),
+          ];
+          return other.strength > line.strength * 1.7 &&
+              ends.reduce(math.min) < 10 &&
+              ends.reduce(math.max) < 50;
+        });
+        return _Line(best.from, best.to, clear - doubt - (askew ? .3 : 0));
       }(),
     const _Line(0, 0, 0),
   ];

@@ -445,6 +445,17 @@ void main() {
     expect(merge('ğunu açtı', read('gunu:90 açtı:95')), 'ğunu açtı');
   });
 
+  test('knows that some endings cannot be right', () {
+    final known = TurkishWords.of(['oldugunu', 'olduğunu']);
+    expect(joinBroken(['oldu-'], ['gunu'], known), 'olduğunu');
+    expect(merge("bu Avrupa'y1", read("bu:95 Avrupa'y1:60")), "bu Avrupa'yı");
+    // This one leads to a footnote.
+    expect(
+      merge("bu Avrupa'yı1", read("bu:95 Avrupa'yı1:60")),
+      "bu Avrupa'yı1",
+    );
+  });
+
   test('loses no word when a pencil line joins two', () {
     expect(
       merge('çocuk_kendi. Genç', read('kendi.:95 Genç:95')),

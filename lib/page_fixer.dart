@@ -42,6 +42,8 @@ PageImage? cleanPage(PageImage page) {
   // Another scanner's cleanup leaves a grainy strip where a shadow was.
   changed = paper.isWhite && _cleanEdges(page) || changed;
   changed = paper.clean(page) || changed;
+  // A dark corner still reaches the border here; past the cut it would not.
+  if (left != null || right != null) _clearBorderObjects(page);
   _clearCut(page, small.scale, left, right);
   final cropped = _cropNeighbours(page);
   if (cropped != null) {
@@ -50,7 +52,11 @@ PageImage? cleanPage(PageImage page) {
   }
   changed = _clearBorderObjects(page) || changed;
   changed = _clearPaleMarks(page) || changed;
-  changed = _clearSideLines(page) || changed;
+  // An edge that is not straight counts as several lines.
+  for (var i = 0; i < 4 && _clearSideLines(page); i++) {
+    changed = true;
+  }
+  _smoothRim(page);
   final straight = straighten(page);
   if (straight != null) {
     page = straight;
@@ -66,6 +72,24 @@ PageImage? cleanPage(PageImage page) {
 
 // ---------------------------------------------------------------------------
 // What lies outside the page
+
+/// The last columns and rows do not fill a pixel of the [SmallCopy], so nothing
+/// above has cleaned them. They become like the ones next to them. Otherwise a
+/// thin dark line stays, and straightening moves it into the page.
+void _smoothRim(PageImage page) {
+  final scale = math.max(1, (page.width / 400).round());
+  final rgb = page.rgb, w = page.width, h = page.height;
+  final right = w ~/ scale * scale, bottom = h ~/ scale * scale;
+  for (var y = 0; y < bottom; y++) {
+    final from = (y * w + right - 1) * 3;
+    for (var i = (y * w + right) * 3; i < (y + 1) * w * 3; i++) {
+      rgb[i] = rgb[from + i % 3];
+    }
+  }
+  for (var y = bottom; y < h; y++) {
+    rgb.setRange(y * w * 3, (y + 1) * w * 3, rgb, (bottom - 1) * w * 3);
+  }
+}
 
 /// Whitens the table, folded corners and other grey patches that come in from
 /// the border, in place. A patch must run along the border and stay near it, so
@@ -113,7 +137,12 @@ bool _clearBorderObjects(PageImage page) {
         right - left < high * .35 &&
         math.min(left, w - 1 - right) <= near;
     final long = high >= w * .06 || right - left >= w * .15 || upright;
-    if (depth >= reach || !long) continue;
+    // A crumb in a corner of the picture.
+    final corner =
+        math.min(left, w - 1 - right) <= near &&
+        math.min(top, h - 1 - bottom) <= near &&
+        math.max(right - left, high) <= w * .03;
+    if (depth >= reach || !(long || corner)) continue;
     // A printed line across the page only ends at the border.
     final across = right - left > (bottom - top) * 5;
     if (across && depth > near && touching < (right - left) * .3) continue;
@@ -277,10 +306,15 @@ bool _clearSideLines(PageImage page) {
       for (var y = 0; y < h; y++)
         if (on(y)) y,
     ];
-    final others = rows.where((y) => beside[y] != 0 || width[y] > thick);
+    // Right at the top and bottom the paper's other edges join in.
+    final inner = [
+      for (final y in rows)
+        if (y > h * .03 && y < h * .97) y,
+    ];
+    final others = inner.where((y) => beside[y] != 0 || width[y] > thick);
     // A thin line may have gaps. Letters below each other have more of them.
-    if (others.length > rows.length * .1 ||
-        rows.any((y) => width[y] >= wide) ||
+    if (others.length > inner.length * .1 ||
+        inner.any((y) => width[y] >= wide) ||
         rows.length < (rows.last - rows.first) * .4) {
       continue;
     }

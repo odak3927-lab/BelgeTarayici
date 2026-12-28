@@ -164,6 +164,57 @@ void main() {
     expect(card.getPixel(x, card.height - 4).r, greaterThan(150));
   });
 
+  test('the grain and shadow of a wooden table are not the edge', () {
+    final photo = img.Image(width: 1200, height: 1600);
+    final random = math.Random(3);
+    // Long light and dark lines, as clear as the edge of the card.
+    var shade = 0;
+    for (var y = 0; y < photo.height; y++) {
+      if (y % 9 == 0) shade = random.nextInt(70) - 35;
+      for (var x = 0; x < photo.width; x++) {
+        photo.setPixelRgb(x, y, 190 + shade, 172 + shade, 150 + shade);
+      }
+    }
+    const left = 120, top = 497, wide = 960, high = 605;
+    for (var x = 0; x < 16; x++) {
+      for (var y = top; y < top + high; y++) {
+        // Darker towards the card.
+        final p = photo.getPixel(left - 1 - x, y);
+        final light = .3 + .02 * x;
+        photo.setPixelRgb(p.x, p.y, p.r * light, p.g * light, p.b * light);
+      }
+    }
+    img.fillRect(
+      photo,
+      x1: left,
+      y1: top,
+      x2: left + wide - 1,
+      y2: top + high - 1,
+      color: img.ColorRgb8(232, 236, 250),
+    );
+    img.fillRect(
+      photo,
+      x1: left + 300,
+      y1: top + 200,
+      x2: left + 700,
+      y2: top + 400,
+      color: img.ColorRgb8(200, 60, 30),
+    );
+    final card = cutCard(photo, frame);
+    for (final (x, y) in [(.3, .01), (.7, .01), (.3, .99), (.7, .99)]) {
+      final pixel = card.getPixel(
+        (card.width * x).round(),
+        (card.height * y).round(),
+      );
+      expect(pixel.b, greaterThan(225), reason: '$x $y');
+    }
+    for (final y in [.2, .8]) {
+      final row = (card.height * y).round();
+      expect(card.getPixel(8, row).b, greaterThan(225));
+      expect(card.getPixel(card.width - 9, row).b, greaterThan(225));
+    }
+  });
+
   test('a photo taken at an angle becomes a straight card', () {
     final card = cutCard(scene(tilt: 24, turn: 2, width: 1200).photo, frame);
     expect(card.width / card.height, closeTo(cardRatio, .02));

@@ -379,6 +379,22 @@ void main() {
     expect(kept == null ? 990 : ink(img.decodeJpg(kept)!), greaterThan(800));
   });
 
+  test('leaves no line where the table shows at the last pixels', () {
+    // Not a multiple of the small copy that everything is measured in.
+    final page = img.copyExpandCanvas(
+      _text(top: .02, bottom: .01),
+      newWidth: 801,
+      newHeight: 1101,
+      position: img.ExpandCanvasPosition.topLeft,
+      backgroundColor: img.ColorRgb8(40, 40, 40),
+    );
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    for (final pixel in fixed) {
+      if (pixel.x < fixed.width - 60) continue;
+      expect(pixel.luminance, greaterThan(150), reason: '$pixel');
+    }
+  });
+
   test('keeps a column of writing close to the side', () {
     final page = _column(12, 640);
     final fixed = fixPage(_jpeg(page));
