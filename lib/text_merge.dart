@@ -431,12 +431,115 @@ final _anyQuote = RegExp('["“”„\'’]');
 /// Corrections that need no second reading.
 String _correct(List<String> words, TurkishWords known) {
   final out = [
-    for (final word in words) _splitM(_restoreA(word, known), known),
+    for (final word in words)
+      for (final part
+          in word
+              .replaceAllMapped(_noSpace, (match) => '${match[1]} ${match[2]}')
+              .split(' '))
+        _splitM(_restoreA(_restoreLetters(part, known), known), known),
   ];
+  // "gelsey diniz": a gap within a word. One half at least is no word itself.
+  for (var i = 0; i + 1 < out.length; i++) {
+    final start = _Word(out[i]), end = _Word(out[i + 1]);
+    if (start.after.isNotEmpty ||
+        end.before.isNotEmpty ||
+        start.core.length < 4 ||
+        end.core.length < 2 ||
+        _particles.contains(end.core) ||
+        !_letters.hasMatch(start.core) ||
+        !_lowercase.hasMatch(end.core) ||
+        _isWord(start.core, known) ||
+        !(_isWord('${start.core}${end.core}', known) ||
+            (_wished.hasMatch(start.core) && _ending.hasMatch(end.core)))) {
+      continue;
+    }
+    out[i] = '${start.before}${start.core}${end.core}${end.after}';
+    out.removeAt(i + 1);
+  }
   for (var i = 0; i + 1 < out.length; i++) {
     out[i] = _comma(out[i], out[i + 1], known);
   }
   return out.join(' ');
+}
+
+/// Verb forms such as "gelseydiniz" are not in the list.
+final _wished = RegExp(r's[ea]y$');
+final _ending = RegExp(r'^d[ıi](?:n[ıi]z|[mnk]|l[ae]r)?$');
+final _noSpace = RegExp(r'(\p{Ll}{2}[?!])(\p{Lu}\p{L})', unicode: true);
+
+/// Corrects letters that cannot be right in Turkish. Every change must lead to
+/// one single word that exists; everything else stays as it was read.
+String _restoreLetters(String text, TurkishWords known) {
+  if (text == 'Örneğin.') return 'Örneğin,';
+  // The list has it, but in Turkish it is a "yeni" with a faded tail.
+  if (text == 'veni') return 'yeni';
+  final range = _range.firstMatch(text);
+  if (range != null) return '${range[1]}1${range[2]}';
+  final word = _Word(text);
+  final core = word.core;
+  if (core.length < 4 || !_letters.hasMatch(core) || _isWord(core, known)) {
+    return text;
+  }
+  String? only(Iterable<String> words) {
+    final fits = words.where((word) => _isWord(word, known)).toSet();
+    return fits.length == 1 ? fits.single : null;
+  }
+
+  final fixed =
+      // Letters that Turkish does not have, as in "dežişen".
+      (core.contains(_strange)
+          ? only([
+              for (final soft in ['ğ', 'z'])
+                core
+                    .replaceAll('ž', soft)
+                    .split('')
+                    .map((letter) => _foreign[letter] ?? letter)
+                    .join(),
+            ])
+          : null) ??
+      // The bar of an "e" fades, and then no vowel is left: "Tckrar".
+      only([
+        for (final match in _barelessE.allMatches(core))
+          core.replaceRange(match.start, match.start + 1, 'e'),
+      ]) ??
+      // The tail of a "y" fades.
+      (core.startsWith('v') ? only(['y${core.substring(1)}']) : null) ??
+      // Marks that break the harmony of the vowels, as in "sörülabilir".
+      (core.length >= 6 && _mixesVowels(core) ? only(_vowelMarks(core)) : null);
+  return fixed == null ? text : '${word.before}$fixed${word.after}';
+}
+
+/// A one that was read as a letter, as in "l-5".
+final _range = RegExp(r'^([("]?)[lIı]([-–]\d{1,2}[).,;"]*)$');
+final _strange = RegExp('[ž${_foreign.keys.join()}]');
+final _barelessE = RegExp(
+  '(?<=[bcçdfgğhjklmnprsştvyz])c(?=[bcçdfgğhjklmnprsştvyz])',
+  caseSensitive: false,
+);
+
+/// Whether [word] has vowels of the front and of the back of the mouth.
+bool _mixesVowels(String word) {
+  final text = TurkishWords.lowercase(word);
+  return text.contains(RegExp('[aıou]')) && text.contains(RegExp('[eiöü]'));
+}
+
+/// [word] with every possible choice of dots on its vowels.
+Iterable<String> _vowelMarks(String word) {
+  const other = {
+    'ı': 'i', 'i': 'ı', 'o': 'ö', 'ö': 'o', 'u': 'ü', 'ü': 'u', //
+  };
+  var words = [''];
+  for (final letter in word.split('')) {
+    final twin = other[letter];
+    if (words.length > 256) return const [];
+    words = [
+      for (final start in words) ...[
+        '$start$letter',
+        if (twin != null) '$start$twin',
+      ],
+    ];
+  }
+  return words;
 }
 
 /// In a smudged print "a" looks like "u". A Turkish word has no "u" after "a"

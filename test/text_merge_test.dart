@@ -276,4 +276,33 @@ void main() {
     expect(merge('her aile', read('her:96 aile,:96')), 'her aile,');
     expect(merge('aile var', read('aile,:96 var:96')), 'aile var');
   });
+
+  test('corrects letters that Turkish cannot have in that place', () {
+    final words = TurkishWords.of([
+      'yeni', 'veni', 'tekrar', 'sorulabilir', 'değişen', 'yaşadığı', //
+      'saatler', 'makale', 'ilk', 'dünyaya',
+    ]);
+    String fix(String line) => mergeReadings(line, const [], words);
+    expect(fix('veni'), 'yeni');
+    expect(fix('Tckrar dünyaya'), 'Tekrar dünyaya');
+    expect(fix('sörülabilir.'), 'sorulabilir.');
+    expect(fix('dežişen'), 'değişen');
+    expect(fix('vaşadığı'), 'yaşadığı');
+    expect(fix('Örneğin. "Bir'), 'Örneğin, "Bir');
+    expect(fix('l-5 ya da l–7'), '1-5 ya da 1–7');
+    // Unknown words without one clear answer stay.
+    expect(fix('Schcnk saatlerinki'), 'Schcnk saatlerinki');
+  });
+
+  test('closes a gap within a word without a second reading', () {
+    final words = TurkishWords.of(['makale', 'ilk', 'bir']);
+    String fix(String line) => mergeReadings(line, const [], words);
+    expect(fix('makaley le ilk'), 'makaleyle ilk');
+    expect(fix('gelsey diniz bir'), 'gelseydiniz bir');
+    expect(fix('makale ve ilk'), 'makale ve ilk');
+  });
+
+  test('puts a space after a question that runs into the next sentence', () {
+    expect(merge('istek mı?Her aile', const []), 'istek mı? Her aile');
+  });
 }
