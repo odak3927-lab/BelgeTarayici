@@ -20,7 +20,8 @@ import kotlin.concurrent.thread
  * [close], because the same page is read more than once.
  */
 class LineReader(private val context: Context) {
-    private val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+    private val threads = (Runtime.getRuntime().availableProcessors() / 2)
+        .coerceIn(1, if (hasMuchMemory(context)) 4 else 2)
     private val readers = mutableListOf<TessBaseAPI>()
     private var page: Bitmap? = null
     private var pagePath: String? = null

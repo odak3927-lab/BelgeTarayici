@@ -9,6 +9,7 @@
     <application
         android:label="Belge Tarayıcı"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

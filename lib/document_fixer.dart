@@ -27,8 +27,8 @@ Future<FixedPages?> fixPages(List<String> paths) async {
     }
   }
 
-  // Two at a time; more would need too much memory at once.
-  await Future.wait([work(), work()]);
+  // Two at a time at most; more would need too much memory at once.
+  await Future.wait([work(), if (await hasMuchMemory()) work()]);
   if (fixed.every((page) => page == null)) return null;
   return Isolate.run(() async {
     final pages = [

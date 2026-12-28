@@ -75,13 +75,22 @@ Future<PageText> _readPage(String imagePath) async {
     // Another look at the lines that still have words that do not exist.
     final unclear = [
       for (final (index, text) in texts.indexed)
-        if (second[index].isEmpty || hasUnknownWord(text, known)) index,
+        if (second[index].isEmpty ||
+            hasUnknownWord(text, known) ||
+            hasUnsureWord(lines[index].text, second[index], text))
+          index,
     ];
     final (words: third, problem: _) = await _readAgain(imagePath, [
       for (final index in unclear) lines[index],
     ], tight: true);
     for (final (position, index) in unclear.indexed) {
-      texts[index] = mergeReadings(texts[index], third[position], known);
+      texts[index] = mergeThird(
+        lines[index].text,
+        second[index],
+        texts[index],
+        third[position],
+        known,
+      );
       note(index, third[position]);
     }
   }

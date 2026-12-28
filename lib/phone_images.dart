@@ -73,6 +73,16 @@ class PhonePhoto {
   Future<void> close() => _channel.invokeMethod('close', {'id': _id});
 }
 
+/// Whether there is room for several large pages at once. If Android does not
+/// say, there is not.
+Future<bool> hasMuchMemory() async {
+  try {
+    return await _channel.invokeMethod<bool>('hasMuchMemory') ?? false;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Reads a picture file, upright.
 Future<RawPicture> decodeOnPhone(String path) async {
   final answer = (await _channel.invokeMapMethod<String, Object?>('decode', {

@@ -111,6 +111,53 @@ String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
   return _emptyParentheses(_correct(out, known));
 }
 
+/// Corrects [merged], which came from [line] and [second], with a [third]
+/// reading. Where the first and one other reading agree, they win.
+String mergeThird(
+  String line,
+  List<ReadWord> second,
+  String merged,
+  List<ReadWord> third,
+  TurkishWords known,
+) {
+  final result = mergeReadings(merged, third, known);
+  if (second.isEmpty || third.isEmpty) return result;
+  final before = merged.split(' '), words = result.split(' ');
+  final other = mergeReadings(line, third, known).split(' ');
+  final first = {for (final word in line.split(' ')) _Word(word).core};
+  final firstPlain = {for (final core in first) _plain(core)};
+  final secondCores = {for (final word in second) _Word(word.text).core};
+  final sure = {
+    for (final word in third)
+      if (word.confidence >= 90) _Word(word.text).core,
+  };
+  for (var i = 0; i < words.length; i++) {
+    final core = _Word(words[i]).core;
+    if (!_letters.hasMatch(core)) continue;
+    if (before.length == words.length && !known.contains(core)) {
+      // A name that two readings saw: "Kuder", not "Cuder".
+      final agreed = _Word(before[i]).core;
+      if (agreed != core &&
+          first.contains(agreed) &&
+          secondCores.contains(agreed)) {
+        words[i] = before[i];
+        continue;
+      }
+    }
+    if (other.length == words.length) {
+      // "tip" and "tıp" against "up".
+      final option = _Word(other[i]).core;
+      if (known.contains(option) &&
+          sure.contains(option) &&
+          firstPlain.contains(_plain(option)) &&
+          !firstPlain.contains(_plain(core))) {
+        words[i] = other[i];
+      }
+    }
+  }
+  return words.join(' ');
+}
+
 /// Removes what pencil lines under and beside the words are read as. A web or
 /// file address keeps such marks, and so does a line to write on.
 String _withoutPencil(String line) => line
@@ -146,6 +193,20 @@ bool hasUnknownWord(String text, TurkishWords known) => text.split(' ').any((
   return core.length >= 4 && _letters.hasMatch(core) && !known.contains(core);
 });
 
+/// Whether [merged] took a word from [second] that was read without certainty
+/// and that is not what the first reading, [line], saw.
+bool hasUnsureWord(String line, List<ReadWord> second, String merged) {
+  final first = {for (final word in line.split(' ')) _plain(_Word(word).core)};
+  final used = {for (final word in merged.split(' ')) _Word(word).core};
+  return second.any((word) {
+    final core = _Word(word.text).core;
+    return word.confidence < 80 &&
+        _letters.hasMatch(core) &&
+        used.contains(core) &&
+        !first.contains(_plain(core));
+  });
+}
+
 /// The words to use where the readings divide the text differently, or null
 /// when they do not belong together.
 List<String>? _regroup(
@@ -177,6 +238,13 @@ List<String>? _regroup(
   }
   final joined = mine.map((word) => word.core).join();
   final difference = _difference(_plain(joined), _plain(whole));
+
+  // One of the words is read the same, so the others would be lost, like the
+  // initial in "olarak E. K. Strong".
+  if (mine.length > 1 &&
+      mine.any((word) => _plain(word.core) == _plain(whole))) {
+    return null;
+  }
 
   if (second.length == 1 && _innerQuote.hasMatch(whole)) {
     final plain = _plain(whole.replaceAll(_quote, ''));
@@ -248,9 +316,15 @@ String _better(
       _dotted.hasMatch(word.core) &&
       _startsLow.hasMatch(other.core) &&
       TurkishWords.lowercase(word.core) == other.core;
+  // The first reading loses the dot above a large "İ" at the start of a line.
+  final large =
+      starts &&
+      second.confidence >= 90 &&
+      word.core.startsWith('i') &&
+      other.core == 'İ${word.core.substring(1)}';
   final core = edge
       ? word.core
-      : small
+      : small || large
       ? other.core
       : _betterCore(word.core, other.core, second.confidence, known);
   final same = _difference(_plain(core), _plain(other.core)) <= .35;

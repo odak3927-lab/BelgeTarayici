@@ -93,7 +93,8 @@ class _HomePageState extends State<HomePage> {
       final reason = kind == ScanKind.gallery
           ? 'Resimler alınamadı. Başka bir resimle yeniden dene.'
           : 'Tarayıcı açılamadı. İlk kullanımda internet ve Google Play '
-                'hizmetleri gerekir. Biraz sonra yeniden dene.';
+                'hizmetleri gerekir. Biraz sonra yeniden dene. Yine açılmazsa '
+                'sayfanın fotoğrafını çek ve Galeri düğmesiyle ekle.';
       _notify('$reason\nAyrıntı: ${scanErrorDetail(error)}');
       return null;
     }

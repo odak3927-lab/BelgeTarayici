@@ -318,6 +318,61 @@ void main() {
     );
   });
 
+  test('keeps initials beside a word both readings have', () {
+    expect(
+      merge(
+        'ilk olarak E. K. Strong',
+        read('ilk:95 olarak:95 E.K.:92 Strong:96'),
+      ),
+      'ilk olarak E. K. Strong',
+    );
+  });
+
+  test('puts back the dot of a large İ at the start of a line', () {
+    expect(
+      merge('ilgi alanları', read('İlgi:94 alanları:96')),
+      'İlgi alanları',
+    );
+    expect(merge('bir ilgi', read('bir:96 İlgi:94')), 'bir ilgi');
+  });
+
+  test('lets two readings of three win', () {
+    String third(String line, String second, String third) => mergeThird(
+      line,
+      read(second),
+      merge(line, read(second)),
+      read(third),
+      known,
+    );
+    expect(
+      third('Kuder ilgi', 'Kuder:90 ilgi:96', 'Cuder:82 ilgi:96'),
+      'Kuder ilgi',
+    );
+    expect(
+      third('kişi tip için', 'kişi:93 up:69 için:96', 'kişi:96 tıp:96 için:96'),
+      'kişi tıp için',
+    );
+  });
+
+  test('looks again at a word that only an unsure reading saw', () {
+    expect(
+      hasUnsureWord(
+        'kişi tip için',
+        read('kişi:93 up:69 için:96'),
+        'kişi up için',
+      ),
+      isTrue,
+    );
+    expect(
+      hasUnsureWord(
+        'kişi tip için',
+        read('kişi:93 tıp:69 için:96'),
+        'kişi tıp için',
+      ),
+      isFalse,
+    );
+  });
+
   test('loses no word when a pencil line joins two', () {
     expect(
       merge('çocuk_kendi. Genç', read('kendi.:95 Genç:95')),

@@ -78,6 +78,7 @@ class MainActivity : FlutterActivity() {
             images.close(call.argument("id")!!)
             null
         }
+        "hasMuchMemory" -> hasMuchMemory(this)
         "encode" -> images.encode(call.argument("picture")!!, call.argument("quality")!!)
         "decode" -> images.decode(call.argument("path")!!)
         "compose" -> images.compose(
