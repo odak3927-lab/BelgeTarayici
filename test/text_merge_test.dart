@@ -222,4 +222,58 @@ void main() {
       'Ad: ____ www.a.gov.tr/a_b',
     );
   });
+
+  group('a word that a line broke in two', () {
+    final words = TurkishWords.of(
+      'gelişigüzel okumak istediği iste itiraflar iti raflara söyler söy '
+              'geldi ve kitabı masaya'
+          .split(' '),
+    );
+
+    test('takes the reading that makes a word', () {
+      expect(joinBroken(['iste-'], ['liği', 'diği'], words), 'istediği');
+      expect(joinBroken(['oku-'], ['nak'], words), 'okumak');
+      expect(
+        joinBroken(['gelişi-'], ['Güzel,', 'güzel,'], words),
+        'gelişigüzel,',
+      );
+    });
+
+    test('knows a hyphen that was not seen or looked like a full stop', () {
+      expect(joinBroken(['söy', 'söy-'], ['ler'], words), 'söyler');
+      expect(joinBroken(['iti.'], ['raflara'], words), 'itiraflara');
+    });
+
+    test('leaves two words alone', () {
+      expect(joinBroken(['kitabı'], ['masaya'], words), isNull);
+      expect(joinBroken(['geldi.'], ['ve'], words), isNull);
+      expect(joinBroken(['Türk-'], ['İslam'], words), isNull);
+    });
+  });
+
+  test('closes the gap before the suffix of a name', () {
+    expect(joinSuffixes("bugün Ankara' nın içinde"), "bugün Ankara'nın içinde");
+    expect(joinSuffixes("'Ankara' ne güzel"), "'Ankara' ne güzel");
+    expect(joinSuffixes("Ankara' nınki"), "Ankara' nınki");
+  });
+
+  test('replaces digits that were read inside a word', () {
+    expect(merge('ya5ta', read('yaşta:95')), 'yaşta');
+    expect(merge('12 yaşta', read('12:95 yaşta:95')), '12 yaşta');
+    expect(merge('A1', read('Aı:95')), 'A1');
+  });
+
+  test('finds a short word that was missed at the start of a line', () {
+    expect(missedStart('Yılmaz geldi', read('şı:80 Yılmaz:95 geldi:95')), [
+      'şı',
+    ]);
+    expect(missedStart('Yılmaz geldi', read('|:80 Yılmaz:95')), isEmpty);
+    expect(missedStart('Yılmaz geldi', read('şı:20 Yılmaz:95')), isEmpty);
+    expect(missedStart('Yılmaz geldi', read('bambaşka:90 bir:90')), isEmpty);
+  });
+
+  test('takes a comma that only the second reading saw at the end', () {
+    expect(merge('her aile', read('her:96 aile,:96')), 'her aile,');
+    expect(merge('aile var', read('aile,:96 var:96')), 'aile var');
+  });
 }

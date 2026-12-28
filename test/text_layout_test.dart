@@ -1,4 +1,5 @@
 import 'package:belge_tarayici/text_layout.dart';
+import 'package:belge_tarayici/turkish_words.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 OcrLine line(String text, double left, double top, double right) =>
@@ -69,6 +70,27 @@ void main() {
       ]),
       'Resmin altındaki geniş yazı\nKomite, belirli konularda araştırma '
       'isteyebilir.\nelma\narmut',
+    );
+  });
+
+  test('corrects words with what the other readings saw', () {
+    final known = TurkishWords.of(['istediği', 'yolda', 'kaldı', 'bütün']);
+    expect(
+      layoutText([
+        const OcrLine('Bunu herkesin iste-', 0, 0, 500, 20),
+        const OcrLine(
+          "liği belliydi, Ankara'",
+          0,
+          30,
+          500,
+          50,
+          starts: ['diği'],
+        ),
+        const OcrLine('nın yolunda. O yolda.', 0, 60, 500, 80),
+        const OcrLine('kaldı bütün gün.', 0, 90, 300, 110),
+      ], known: known),
+      "Bunu herkesin istediği belliydi, Ankara'nın yolunda. O yolda, "
+      'kaldı bütün gün.',
     );
   });
 }

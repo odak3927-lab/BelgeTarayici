@@ -34,6 +34,22 @@ Future<PageText> readPageOnPhone(String imagePath) async {
     for (final (index, line) in lines.indexed)
       mergeReadings(line.text, second[index], known),
   ];
+  // The first and the last word of every line, as each reading saw it.
+  final starts = [
+    for (final line in lines) [line.text.split(' ').first],
+  ];
+  final ends = [
+    for (final line in lines) [line.text.split(' ').last],
+  ];
+  void note(int index, List<ReadWord> words) {
+    if (words.isEmpty) return;
+    starts[index].add(words.first.text);
+    ends[index].add(words.last.text);
+  }
+
+  for (final (index, words) in second.indexed) {
+    note(index, words);
+  }
   if (problem == null) {
     // Another look at the lines that still have words that do not exist.
     final unclear = [
@@ -45,25 +61,77 @@ Future<PageText> readPageOnPhone(String imagePath) async {
     ], tight: true);
     for (final (position, index) in unclear.indexed) {
       texts[index] = mergeReadings(texts[index], third[position], known);
+      note(index, third[position]);
+    }
+  }
+  final lefts = [for (final line in lines) line.boundingBox.left];
+  if (problem == null) {
+    // The first reading passes over a short word now and then.
+    final margins = [for (final line in lines) _marginOf(line, lines)];
+    var late = [
+      for (final (index, margin) in margins.indexed)
+        if (margin != null) index,
+    ];
+    // Where one cut of a line gives nothing at all, the other often does.
+    for (final tight in [false, true]) {
+      final (words: whole, problem: _) = await _readAgain(
+        imagePath,
+        [for (final index in late) lines[index]],
+        tight: tight,
+        lefts: [for (final index in late) margins[index]!],
+      );
+      for (final (position, index) in late.indexed) {
+        final missed = missedStart(texts[index], whole[position]);
+        if (missed.isEmpty) continue;
+        texts[index] = '${missed.join(' ')} ${texts[index]}';
+        starts[index] = [missed.first];
+        lefts[index] = margins[index]!;
+      }
+      late = [
+        for (final (position, index) in late.indexed)
+          if (whole[position].isEmpty) index,
+      ];
     }
   }
   final text = layoutText([
     for (final (index, line) in lines.indexed)
       OcrLine(
         texts[index],
-        line.boundingBox.left,
+        lefts[index],
         line.boundingBox.top,
         line.boundingBox.right,
         line.boundingBox.bottom,
+        starts: starts[index],
+        ends: ends[index],
       ),
-  ]);
+  ], known: known);
   return (text: repairQuestions(text), problem: problem);
+}
+
+/// Where the lines around [line] begin, or null when it begins there too. The
+/// first line of a paragraph is indented as well; there nothing will be found.
+double? _marginOf(TextLine line, List<TextLine> lines) {
+  final box = line.boundingBox;
+  final near = [
+    for (final other in lines)
+      if (other != line &&
+          (other.boundingBox.center.dy - box.center.dy).abs() <
+              box.height * 4 &&
+          other.boundingBox.left < box.right &&
+          other.boundingBox.width > box.width * .6)
+        other.boundingBox.left,
+  ]..sort();
+  if (near.length < 2) return null;
+  final margin = near[near.length ~/ 3];
+  final gap = box.left - margin;
+  return gap > box.height * .5 && gap < box.height * 5 ? margin : null;
 }
 
 Future<({List<List<ReadWord>> words, String? problem})> _readAgain(
   String imagePath,
   List<TextLine> lines, {
   bool tight = false,
+  List<double>? lefts,
 }) async {
   final nothing = [for (final _ in lines) const <ReadWord>[]];
   if (lines.isEmpty) return (words: nothing, problem: null);
@@ -74,9 +142,9 @@ Future<({List<List<ReadWord>> words, String? problem})> _readAgain(
         'image': imagePath,
         'tight': tight,
         'boxes': [
-          for (final line in lines)
+          for (final (index, line) in lines.indexed)
             [
-              line.boundingBox.left.round(),
+              (lefts?[index] ?? line.boundingBox.left).round(),
               line.boundingBox.top.round(),
               line.boundingBox.right.round(),
               line.boundingBox.bottom.round(),

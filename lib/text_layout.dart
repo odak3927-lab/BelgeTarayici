@@ -1,8 +1,24 @@
+import 'text_merge.dart';
+import 'turkish_words.dart';
+
 /// One line of recognised text and where it is on the page.
 class OcrLine {
-  const OcrLine(this.text, this.left, this.top, this.right, this.bottom);
+  const OcrLine(
+    this.text,
+    this.left,
+    this.top,
+    this.right,
+    this.bottom, {
+    this.starts = const [],
+    this.ends = const [],
+  });
 
   final String text;
+
+  /// What else the first and the last word of the line were read as.
+  final List<String> starts;
+  final List<String> ends;
+
   final double left;
   final double top;
   final double right;
@@ -13,15 +29,16 @@ class OcrLine {
 }
 
 /// Puts recognised lines in reading order and joins them into paragraphs, so
-/// that copied text does not break off at the end of every printed line.
-String layoutText(List<OcrLine> lines) {
+/// that copied text does not break off at the end of every printed line. With
+/// [known] words, words that were broken at the end of a line are corrected.
+String layoutText(List<OcrLine> lines, {TurkishWords? known}) {
   final usable = [
     for (final line in lines)
       if (line.text.trim().isNotEmpty) line,
   ];
   if (usable.isEmpty) return '';
   return _columns(_rows(usable))
-      .map(_paragraphs)
+      .map((column) => _paragraphs(column, known))
       .where((text) => text.isNotEmpty)
       .join('\n\n');
 }
@@ -99,9 +116,11 @@ OcrLine _join(List<OcrLine> row) => OcrLine(
   row.map((piece) => piece.top).reduce((a, b) => a < b ? a : b),
   row.map((piece) => piece.right).reduce((a, b) => a > b ? a : b),
   row.map((piece) => piece.bottom).reduce((a, b) => a > b ? a : b),
+  starts: row.first.starts,
+  ends: row.last.ends,
 );
 
-String _paragraphs(List<OcrLine> lines) {
+String _paragraphs(List<OcrLine> lines, TurkishWords? known) {
   final left = lines.map((l) => l.left).reduce((a, b) => a < b ? a : b);
   final right = lines.map((l) => l.right).reduce((a, b) => a > b ? a : b);
   final width = right - left;
@@ -120,8 +139,25 @@ String _paragraphs(List<OcrLine> lines) {
         !_ended.hasMatch(before.text) &&
         _lowercase.hasMatch(line.text);
     final goesOn = close && (right - before.right < width * .06 || midSentence);
+    final word = goesOn && known != null
+        ? joinBroken(
+            [before.text.split(' ').last, ...before.ends],
+            [line.text.split(' ').first, ...line.starts],
+            known,
+          )
+        : null;
     if (!goesOn) {
       out.write('\n${line.text}');
+    } else if (word != null) {
+      final text = out.toString();
+      out
+        ..clear()
+        ..write(text.substring(0, text.lastIndexOf(RegExp(r'[ \n]')) + 1))
+        ..write(word)
+        ..write(line.text.substring(line.text.split(' ').first.length));
+    } else if (_apostrophe.hasMatch(before.text) &&
+        _lowercase.hasMatch(line.text)) {
+      out.write(line.text);
     } else if (_hyphenated.hasMatch(before.text) &&
         _lowercase.hasMatch(line.text)) {
       final text = out.toString();
@@ -130,6 +166,12 @@ String _paragraphs(List<OcrLine> lines) {
         ..write(text.substring(0, text.length - 1))
         ..write(line.text);
     } else {
+      if (known != null) {
+        final text = out.toString();
+        out
+          ..clear()
+          ..write(endOfLine(text, line.text.split(' ').first, known));
+      }
       out.write(' ${line.text}');
     }
   }
@@ -138,4 +180,5 @@ String _paragraphs(List<OcrLine> lines) {
 
 final _ended = RegExp(r'[.:;!?…]["”’)]*$');
 final _hyphenated = RegExp(r'\p{L}[-\u00AD\u2010]$', unicode: true);
+final _apostrophe = RegExp("\\p{L}['’]\$", unicode: true);
 final _lowercase = RegExp(r'^\p{Ll}', unicode: true);

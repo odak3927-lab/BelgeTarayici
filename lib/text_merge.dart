@@ -13,7 +13,7 @@ typedef ReadWord = ({String text, double confidence});
 /// has is not given up for one that it does not have. Numbers and web addresses
 /// stay as they were first read.
 String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
-  final first = _withoutPencil(line)
+  final first = joinSuffixes(_withoutPencil(line))
       .replaceAll('ș', 'ş')
       .replaceAll('Ș', 'Ş')
       .split(RegExp(r'\s+'))
@@ -195,7 +195,14 @@ String _better(
       second.confidence >= 90 &&
       word.before.isEmpty &&
       _quote.hasMatch(other.before);
-  final after = _betterEnd(word.after, other.after, next);
+  final after =
+      word.after.isEmpty &&
+          other.after == ',' &&
+          second.confidence >= 85 &&
+          // Elsewhere, a pencil line under the word is more likely.
+          next == null
+      ? ','
+      : _betterEnd(word.after, other.after, next);
   return '${opens ? '"' : word.before}$core$after';
 }
 
@@ -216,7 +223,18 @@ String _betterCore(
     return first.replaceAll('"\'', '"');
   }
   if (!_letters.hasMatch(second) || !_hasLetter.hasMatch(first)) return first;
-  if (RegExp(r'\d').hasMatch(first) || first.contains('.')) return first;
+  if (_digit.hasMatch(first)) {
+    // "1srar" and "olanakS1Z": digits that look like letters, inside a word.
+    final spelled = _spelled(first);
+    return confidence >= 80 &&
+            _letters.hasMatch(spelled) &&
+            RegExp(r'\p{L}{2}', unicode: true).hasMatch(first) &&
+            _difference(_plain(spelled), _plain(second)) <= .15 &&
+            known.contains(second)
+        ? second
+        : first;
+  }
+  if (first.contains('.')) return first;
   if (TurkishWords.lowercase(first) == TurkishWords.lowercase(second)) {
     return _strangeCase.hasMatch(first) ? second : first;
   }
@@ -228,6 +246,8 @@ String _betterCore(
   }
   if (wasWord && !isWord) return first;
   if (wasWord) {
+    // Letters at the edge of a line are easily cut off.
+    if (first.length > second.length && first.contains(second)) return first;
     // Small print turns "rn" into "m", hardly ever the other way round.
     if (first.replaceAll('rn', 'm') == second) return first;
     if (second.replaceAll('rn', 'm') == first) return second;
@@ -239,7 +259,150 @@ String _betterCore(
   }
   // Letters at the edge of a line are easily cut off.
   if (first.contains(second)) return first;
-  return difference <= .35 && confidence >= 80 ? second : first;
+  // Of names, only the marks are often wrong: "Clam'in" for "Clam'ın".
+  final enough = difference == 0 && _marks(second) > _marks(first) ? 60 : 80;
+  return difference <= .35 && confidence >= enough ? second : first;
+}
+
+final _digit = RegExp(r'\d');
+
+/// [word] with letters for the digits that look like them.
+String _spelled(String word) =>
+    word.replaceAll('1', 'ı').replaceAll('0', 'o').replaceAll('5', 's');
+
+/// Closes the gap that is sometimes seen in names, as in "Ankara' nın".
+String joinSuffixes(String line) =>
+    line.replaceAllMapped(_looseSuffix, (match) => '${match[1]}${match[2]}');
+
+final _looseSuffix = RegExp(
+  '(?<![\\p{L}"“”„\'’])(\\p{Lu}\\p{L}+[\'’]) '
+  '(n?[ıiuü]n|[ny]?[ıiuüae]|[dt][ea]n?|n[dt][ea]n?|y?l[ea])'
+  '(?![\\p{L}\'’])',
+  unicode: true,
+);
+
+/// A word that a printed line broke in two, or null when [end] and [start] do
+/// not belong together. Both hold what the readings saw, the preferred one
+/// first: [end] the last words of one line, [start] the first words of the next.
+///
+/// Half a word says little by itself. Only together do they show which reading
+/// was right, and whether a mark at the end of the line was a hyphen.
+String? joinBroken(List<String> end, List<String> start, TurkishWords known) {
+  if (end.isEmpty || start.isEmpty) return null;
+  final goesOn = start.any(_startsLow.hasMatch);
+  // No sentence ends before a small letter, so such a full stop is a hyphen or
+  // a comma.
+  final stop = end.first.endsWith('.') && _startsLow.hasMatch(start.first);
+  final hyphen = end.any(_hyphen.hasMatch);
+  final firsts = [for (final word in end) _Word(word)];
+  final seconds = [for (final word in start) _Word(word)];
+  if (!goesOn || (stop && _particles.contains(seconds.first.core))) return null;
+  final before = firsts.first.before, after = seconds.first.after;
+  bool like(_Word a, _Word b) =>
+      identical(a, b) || _difference(_plain(a.core), _plain(b.core)) <= .5;
+  final pairs = [
+    for (final a in firsts)
+      if (like(a, firsts.first) && _letters.hasMatch(a.core))
+        for (final b in seconds)
+          if (like(b, seconds.first) && _letters.hasMatch(b.core))
+            (a.core, TurkishWords.lowercase(b.core)),
+  ];
+  for (final exists in [
+    known.contains,
+    (String word) => _isWord(word, known),
+  ]) {
+    for (final (a, b) in pairs) {
+      if (!exists('$a$b')) continue;
+      // Without a mark, two words that exist are more likely two words.
+      if (hyphen ||
+          stop ||
+          ('$a$b'.length >= 6 && !(known.contains(a) && known.contains(b)))) {
+        return '$before$a$b$after';
+      }
+    }
+  }
+  if (!hyphen) return null;
+  final second = seconds.firstWhere(
+    (word) => _startsLow.hasMatch(word.core) && like(word, seconds.first),
+    orElse: () => seconds.first,
+  );
+  if (!_startsLow.hasMatch(second.core)) return null;
+  final word = '${firsts.first.core}${second.core}';
+  return '$before${_oneLetter(word, known) ?? word}$after';
+}
+
+/// Whether the list has [word], or has it without its last suffix.
+bool _isWord(String word, TurkishWords known) {
+  final text = TurkishWords.lowercase(word);
+  final suffix = _suffix.firstMatch(text);
+  if (known.contains(text)) return true;
+  if (suffix == null) return false;
+  for (var cut = suffix.start; cut < text.length; cut++) {
+    if (cut >= 5 &&
+        _wholeSuffix.hasMatch(text.substring(cut)) &&
+        known.contains(text.substring(0, cut))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const _endings =
+    '(?:[ny]?[ıiuüae]|n?[ıiuü]n|n?[dt][ae]n?|y?l[ae]|[dt][ıiuü]r|l[ae]r)';
+final _suffix = RegExp('$_endings\$');
+final _wholeSuffix = RegExp('^$_endings\$');
+
+/// The words before the first word of [line] that only [second], a reading of
+/// the line from the margin on, has seen.
+///
+/// The first reading sometimes passes over a short word at the start.
+List<String> missedStart(String line, List<ReadWord> second) {
+  final first = _plain(_Word(line.split(' ').first).core);
+  if (first.length < 3) return const [];
+  for (var i = 0; i < math.min(3, second.length); i++) {
+    if (_difference(_plain(_Word(second[i].text).core), first) > .35) continue;
+    final missed = second.take(i);
+    return missed.every(
+          (word) => word.confidence >= 50 && _missed.hasMatch(word.text),
+        )
+        ? [for (final word in missed) word.text]
+        : const [];
+  }
+  return const [];
+}
+
+final _missed = RegExp(r'^\p{L}{1,8}[.,;:!?]?$', unicode: true);
+
+final _hyphen = RegExp(r'\p{L}[-\u00AD\u2010]$', unicode: true);
+final _startsLow = RegExp(r'^\p{Ll}', unicode: true);
+
+/// The only word that [word] can be when one letter was misread as one that
+/// looks like it, or null.
+String? _oneLetter(String word, TurkishWords known) {
+  if (word.length < 6 || !_letters.hasMatch(word) || known.contains(word)) {
+    return null;
+  }
+  final fits = {
+    for (var i = 1; i < word.length; i++)
+      for (final other in _alike[word[i]]?.split('') ?? const <String>[])
+        if ('${word.substring(0, i)}$other${word.substring(i + 1)}'
+            case final fixed when known.contains(fixed))
+          fixed,
+  };
+  return fits.length == 1 ? fits.single : null;
+}
+
+const _alike = {
+  'c': 'ç', 'ç': 'c', 'g': 'ğ', 'ğ': 'g', 'i': 'ı', 'ı': 'i', 'n': 'm', //
+  'm': 'n', 'o': 'ö', 'ö': 'o', 's': 'ş', 'ş': 's', 'u': 'ü', 'ü': 'u',
+};
+
+/// Changes the full stop at the end of a line to a comma when the next line,
+/// which starts with [next], goes on with the sentence.
+String endOfLine(String line, String next, TurkishWords known) {
+  final last = line.split(' ').last;
+  final fixed = _comma(last, next, known);
+  return '${line.substring(0, line.length - last.length)}$fixed';
 }
 
 /// The punctuation after a word. The tail of a comma fades easily, so the
