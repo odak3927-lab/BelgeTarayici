@@ -306,6 +306,29 @@ void main() {
     expect(_inkCount(fixed), closeTo(_inkCount(_text()), 300));
   });
 
+  test('clears a pale smear near the border, not a page number', () {
+    final page = _text();
+    final random = math.Random(5);
+    for (var x = 60; x < 300; x++) {
+      for (var y = 0; y < 14; y++) {
+        final grey = 185 + random.nextInt(60);
+        page.setPixelRgb(x, 1082 - x ~/ 12 + y, grey, grey, grey);
+      }
+    }
+    for (var x = 390; x < 410; x += 4) {
+      _dot(page, x, 1060, 30);
+    }
+    final fixed = img.decodeJpg(fixPage(_jpeg(page))!)!;
+    var smear = 0;
+    for (var x = 60; x < 300; x++) {
+      for (var y = 1040; y < 1100; y++) {
+        if (fixed.getPixel(x, y).luminance < 240) smear++;
+      }
+    }
+    expect(smear, 0);
+    expect(fixed.getPixel(391, 1061).luminance, lessThan(80));
+  });
+
   test('removes the line along the paper edge, not one above a number', () {
     img.Image page({required bool number}) {
       final page = _text();

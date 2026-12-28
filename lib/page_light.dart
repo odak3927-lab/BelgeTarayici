@@ -171,6 +171,7 @@ class PaperLight {
     final cells = [
       for (var x = 0; x < page.width; x++) _Mix(x, scale * cell, cols),
     ];
+    final values = Float64List(3), prints = Float64List(3);
     for (var y = 0; y < page.height; y++) {
       final row = _Mix(y, scale, h), cellRow = _Mix(y, scale * cell, rows);
       final top = row.low * w, bottom = row.high * w;
@@ -188,14 +189,25 @@ class PaperLight {
               at.of(soft[bottom + at.low], soft[bottom + at.high]),
             ) /
             255;
-        for (final channel in _level) {
+        var lightest = 0.0;
+        for (var c = 0; c < 3; c++) {
+          final channel = _level[c];
           final level = row.of(
             at.of(channel[top + at.low], channel[top + at.high]),
             at.of(channel[bottom + at.low], channel[bottom + at.high]),
           );
-          final value = page.rgb[i] / math.max(20, level);
-          final print = (value - from) / (white - from);
-          final result = (print + (value - print) * part) * 255;
+          values[c] = page.rgb[i + c] / math.max(20, level);
+          prints[c] = (values[c] - from) / (white - from);
+          if (prints[c] > lightest) lightest = prints[c];
+        }
+        // Where the camera saw the writing blurred, thin strokes are paler than
+        // thick ones and would break. Bright colours stay as they are.
+        final stronger = lightest < 1
+            ? 1 - math.min(.7, from * 1.4) * (1 - lightest)
+            : 1.0;
+        for (var c = 0; c < 3; c++) {
+          final print = prints[c] > 0 ? prints[c] * stronger : prints[c];
+          final result = (print + (values[c] - print) * part) * 255;
           page.rgb[i++] = result <= 0
               ? 0
               : result >= 255

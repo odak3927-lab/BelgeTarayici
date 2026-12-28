@@ -44,6 +44,7 @@ Uint8List? fixPage(Uint8List jpeg) {
     changed = true;
   }
   changed = _clearBorderObjects(page) || changed;
+  changed = _clearPaleMarks(page) || changed;
   final straight = straighten(page);
   if (straight != null) {
     page = straight;
@@ -123,6 +124,77 @@ bool _clearBorderObjects(PageImage page) {
     }
   }
   return true;
+}
+
+/// Whitens grey smears close to the border, in place: what is left of a shadow
+/// or of the edge of the paper. Writing has dark strokes, so it is kept.
+bool _clearPaleMarks(PageImage page) {
+  final small = SmallCopy(page);
+  final w = small.width, h = small.height, scale = small.scale;
+  final zone = (w * .07).round();
+  // Every small pixel by its darkest page pixel.
+  final darkest = Uint8List(w * h)..fillRange(0, w * h, 255);
+  final coloured = Uint8List(w * h);
+  bool inside(int x, int y) =>
+      math.min(math.min(x, w - 1 - x), math.min(y, h - 1 - y)) >= zone;
+  for (var y = 0; y < h * scale; y++) {
+    for (var x = 0; x < w * scale; x++) {
+      final sx = x ~/ scale, sy = y ~/ scale;
+      if (inside(sx, sy)) continue;
+      final i = (y * page.width + x) * 3, to = sy * w + sx;
+      final r = page.rgb[i], g = page.rgb[i + 1], b = page.rgb[i + 2];
+      final low = math.min(r, math.min(g, b));
+      if (low < darkest[to]) darkest[to] = low;
+      if (math.max(r, math.max(g, b)) - low > 55) coloured[to] = 1;
+    }
+  }
+  final seen = Uint8List(w * h);
+  var found = false;
+  const gap = 3;
+  for (var start = 0; start < seen.length; start++) {
+    if (seen[start] != 0 || darkest[start] >= 250) continue;
+    final patch = [start];
+    seen[start] = 1;
+    var pale = true;
+    var dark = 0;
+    for (var n = 0; n < patch.length; n++) {
+      final x = patch[n] % w, y = patch[n] ~/ w;
+      final here = darkest[patch[n]];
+      if (here < 135 || coloured[patch[n]] != 0) pale = false;
+      if (here < 170) dark++;
+      for (
+        var ny = math.max(0, y - gap);
+        ny <= math.min(h - 1, y + gap);
+        ny++
+      ) {
+        for (
+          var nx = math.max(0, x - gap);
+          nx <= math.min(w - 1, x + gap);
+          nx++
+        ) {
+          // It may go on into the page: then it is something else.
+          if (inside(nx, ny)) {
+            if (small.luma[ny * w + nx] < 225) pale = false;
+            continue;
+          }
+          final i = ny * w + nx;
+          if (seen[i] != 0 || darkest[i] >= 250) continue;
+          seen[i] = 1;
+          patch.add(i);
+        }
+      }
+    }
+    if (!pale || dark > patch.length * .3) continue;
+    found = true;
+    for (final i in patch) {
+      final left = i % w * scale, top = i ~/ w * scale;
+      for (var y = top; y < top + scale; y++) {
+        final row = (y * page.width + left) * 3;
+        page.rgb.fillRange(row, row + scale * 3, 255);
+      }
+    }
+  }
+  return found;
 }
 
 /// Marks the thin line that the edge of the paper leaves at the top or bottom.
