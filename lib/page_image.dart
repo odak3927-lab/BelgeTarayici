@@ -15,9 +15,31 @@ class PageImage {
         .getBytes(order: img.ChannelOrder.rgb),
   );
 
+  /// From red, green, blue and alpha, as Android has them.
+  factory PageImage.fromRgba(int width, int height, Uint8List rgba) {
+    final rgb = Uint8List(width * height * 3);
+    for (var i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
+      rgb[i] = rgba[j];
+      rgb[i + 1] = rgba[j + 1];
+      rgb[i + 2] = rgba[j + 2];
+    }
+    return PageImage(width, height, rgb);
+  }
+
   final int width;
   final int height;
   final Uint8List rgb;
+
+  Uint8List toRgba() {
+    final rgba = Uint8List(width * height * 4);
+    for (var i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
+      rgba[j] = rgb[i];
+      rgba[j + 1] = rgb[i + 1];
+      rgba[j + 2] = rgb[i + 2];
+      rgba[j + 3] = 255;
+    }
+    return rgba;
+  }
 
   img.Image toImage() => img.Image.fromBytes(
     width: width,

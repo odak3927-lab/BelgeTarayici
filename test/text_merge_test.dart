@@ -305,4 +305,72 @@ void main() {
   test('puts a space after a question that runs into the next sentence', () {
     expect(merge('istek mı?Her aile', const []), 'istek mı? Her aile');
   });
+
+  test('loses no word where two sentences were read as one word', () {
+    final words = TurkishWords.of(['isterdiniz', 'tekrar', 'dünyaya']);
+    expect(
+      mergeReadings(
+        'isterdiniz?,"Tekrar dünyaya',
+        read('isterdiniz?”,:85 “Tekrar:96 dünyaya:93'),
+        words,
+      ),
+      'isterdiniz?", "Tekrar dünyaya',
+    );
+  });
+
+  test('loses no word when a pencil line joins two', () {
+    expect(
+      merge('çocuk_kendi. Genç', read('kendi.:95 Genç:95')),
+      'çocuk kendi. Genç',
+    );
+    expect(merge('çocuk+kendi', read('kendi:95')), 'çocuk+kendi');
+    expect(
+      merge('sayılma. her', read('sayıl:96 ma.:95 her:96')),
+      'sayılma. her',
+    );
+  });
+
+  test('does not add the start of a word that a pencil line cut', () {
+    expect(
+      missedStart('değerlendirmesi var', read('değ:80 değerlendirmesi:95')),
+      isEmpty,
+    );
+  });
+
+  test('reads ranges of numbers', () {
+    expect(
+      merge(
+        'her çocukl-5 ya da -J istek',
+        read('her:96 çocuk:92 1-5:93 ya:95 da:95 1—7:92 istek:96'),
+      ),
+      'her çocuk 1-5 ya da 1-7 istek',
+    );
+  });
+
+  test('keeps the first letter of a line that the cut has touched', () {
+    expect(
+      merge('dileğinizi sorsa', read('lileğinizi:85 sorsa:96')),
+      'dileğinizi sorsa',
+    );
+  });
+
+  test('opens a quotation that is closed on the same line', () {
+    expect(
+      merge('birlikte Anormal Zekâ"', read('birlikte:93 “Anormal:70 Zekâ”:96')),
+      'birlikte "Anormal Zekâ"',
+    );
+  });
+
+  test('keeps a whole word that the second reading broke', () {
+    final words = TurkishWords.of(['birinde', 'biride', 'biri', 'de']);
+    expect(mergeReadings('birinde', read('biri:74 de:96'), words), 'birinde');
+  });
+
+  test('removes specks after a word and capitals within one', () {
+    final words = TurkishWords.of(['yazılar', 'kısımlara', 'da', 've']);
+    String fix(String line) => mergeReadings(line, const [], words);
+    expect(fix('kIsımlara ye'), 'kısımlara ve');
+    expect(fix('yazılar.. da'), 'yazılar da');
+    expect(fix('yazılar,. ve'), 'yazılar, ve');
+  });
 }

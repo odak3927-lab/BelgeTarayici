@@ -95,6 +95,13 @@ Map<String, Object> _raw(RawPicture picture) => {
 Future<void> writeOnPhone(RawPicture picture, String path) =>
     _channel.invokeMethod('write', {'picture': _raw(picture), 'path': path});
 
+/// A picture as a JPEG file in memory.
+Future<Uint8List> encodeOnPhone(RawPicture picture, int quality) async =>
+    (await _channel.invokeMethod<Uint8List>('encode', {
+      'picture': _raw(picture),
+      'quality': quality,
+    }))!;
+
 /// [sides] as JPEG files, and a white page with [prints] on it.
 Future<({List<Uint8List> sides, Uint8List page})> composeOnPhone({
   required int width,

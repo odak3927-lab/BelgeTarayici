@@ -16,6 +16,14 @@ String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
   final first = joinSuffixes(_withoutPencil(line))
       .replaceAll('ș', 'ş')
       .replaceAll('Ș', 'Ş')
+      .replaceAllMapped(_noSpace, (match) => '${match[1]} ${match[2]}')
+      .replaceAllMapped(
+        _glued,
+        (match) => known.contains(match[1]!) && known.contains(match[2]!)
+            ? '${match[1]} ${match[2]}'
+            : match[0]!,
+      )
+      .replaceAllMapped(_gluedRange, (match) => '${match[1]} 1${match[2]}')
       .split(RegExp(r'\s+'))
       .where((w) => w.isNotEmpty)
       .toList();
@@ -50,7 +58,8 @@ String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
       for (final (a, b) in sizes) {
         if (a > i || b > j) continue;
         final mine = first.sublist(i - a, i), other = second.sublist(j - b, j);
-        final words = a + b == 2 ? null : _regroup(mine, other, known);
+        final next = i < first.length ? first[i] : null;
+        final words = a + b == 2 ? null : _regroup(mine, other, next, known);
         if (a + b > 2 && words == null) continue;
         consider(
           cost[i - a][j - b] +
@@ -68,6 +77,11 @@ String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
     }
   }
 
+  // A quotation that is closed on this line, but was not seen to begin.
+  final marks = [for (final word in first) _Word(word)];
+  final quoteOpen =
+      marks.where((word) => _quote.hasMatch(word.after)).length >
+      marks.where((word) => _quote.hasMatch(word.before)).length;
   final out = <String>[];
   var i = first.length, j = second.length;
   while (i > 0 || j > 0) {
@@ -79,7 +93,14 @@ String mergeReadings(String line, List<ReadWord> second, TurkishWords known) {
         0,
         _isJoined(first, i - 1, second[j - 1].text)
             ? first[i - 1]
-            : _better(first[i - 1], second[j - 1], out.firstOrNull, known),
+            : _better(
+                first[i - 1],
+                second[j - 1],
+                out.firstOrNull,
+                known,
+                starts: i == 1,
+                quoteOpen: quoteOpen,
+              ),
       );
     } else if (a == 1) {
       out.insert(0, first[i - 1]);
@@ -130,16 +151,26 @@ bool hasUnknownWord(String text, TurkishWords known) => text.split(' ').any((
 List<String>? _regroup(
   List<String> first,
   List<ReadWord> second,
+  String? next,
   TurkishWords known,
 ) {
   final mine = [for (final word in first) _Word(word)];
   final other = [for (final word in second) _Word(word.text)];
   final confidence = second.map((word) => word.confidence).reduce(math.min);
   final whole = other.map((word) => word.core).join();
-  final before = mine.first.before, after = mine.last.after;
+  final before = mine.first.before;
+  // A dot in the middle of a sentence that only one reading saw.
+  final speck =
+      mine.last.after == '.' &&
+      other.last.after.isEmpty &&
+      confidence >= 90 &&
+      next != null &&
+      _startsLow.hasMatch(next);
+  final after = speck ? '' : mine.last.after;
   if (mine.skip(1).any((word) => word.before.isNotEmpty) ||
       mine.take(mine.length - 1).any((word) => word.after.isNotEmpty) ||
       !mine.every((word) => _letters.hasMatch(word.core)) ||
+      first.any(_brokenRange.hasMatch) ||
       // An empty pair of parentheses that was read as a letter.
       mine.first.core == 'O') {
     return null;
@@ -154,6 +185,13 @@ List<String>? _regroup(
         : null;
   }
   if (!other.every((word) => _letters.hasMatch(word.core))) return null;
+
+  // Pieces of a word that the first reading has whole.
+  if (mine.length == 1 &&
+      known.contains(joined) &&
+      !_strangeCase.hasMatch(joined)) {
+    return [first.first];
+  }
 
   if (known.contains(whole)) {
     // "var mı" is two words, although the list also has "varmı".
@@ -185,14 +223,40 @@ String _better(
   String first,
   ReadWord second,
   String? next,
-  TurkishWords known,
-) {
+  TurkishWords known, {
+  required bool starts,
+  required bool quoteOpen,
+}) {
+  // "1-7" is often read as "-7" or "l-7".
+  if (second.confidence >= 80 &&
+      _wholeRange.hasMatch(second.text) &&
+      _brokenRange.hasMatch(first)) {
+    return second.text.replaceAll('—', '-');
+  }
   final word = _Word(first), other = _Word(second.text);
-  final core = _betterCore(word.core, other.core, second.confidence, known);
+  // The second reading is unsure of the first letter of a line, which a pencil
+  // line or the edge of its cut may touch.
+  final edge =
+      starts &&
+      word.core.length >= 6 &&
+      word.core.length == other.core.length &&
+      word.core.substring(1) == other.core.substring(1) &&
+      !known.contains(other.core);
+  // A small "ö" can look like a large one.
+  final small =
+      second.confidence >= 90 &&
+      _dotted.hasMatch(word.core) &&
+      _startsLow.hasMatch(other.core) &&
+      TurkishWords.lowercase(word.core) == other.core;
+  final core = edge
+      ? word.core
+      : small
+      ? other.core
+      : _betterCore(word.core, other.core, second.confidence, known);
   final same = _difference(_plain(core), _plain(other.core)) <= .35;
   if (!same || !_hasLetter.hasMatch(core)) return first;
   final opens =
-      second.confidence >= 90 &&
+      second.confidence >= (quoteOpen ? 60 : 90) &&
       word.before.isEmpty &&
       _quote.hasMatch(other.before);
   final after =
@@ -202,9 +266,18 @@ String _better(
           // Elsewhere, a pencil line under the word is more likely.
           next == null
       ? ','
+      : second.confidence >= 80 &&
+            !_quote.hasMatch(word.after) &&
+            word.after.isNotEmpty &&
+            word.after == other.after.replaceAll(_quote, '')
+      ? other.after.replaceAll(_quote, '"')
       : _betterEnd(word.after, other.after, next);
   return '${opens ? '"' : word.before}$core$after';
 }
+
+final _dotted = RegExp(r'^[ÖÜ]\p{Ll}', unicode: true);
+final _wholeRange = RegExp(r'^\d{1,2}[-–—]\d{1,2}$');
+final _brokenRange = RegExp(r'^[lIıJ1]?[-–—][\dJlI]{0,2}$');
 
 String _betterCore(
   String first,
@@ -223,6 +296,10 @@ String _betterCore(
     return first.replaceAll('"\'', '"');
   }
   if (!_letters.hasMatch(second) || !_hasLetter.hasMatch(first)) return first;
+  // Two words with some mark between them. The other reading has only one.
+  if (!_letters.hasMatch(first) && first.length > second.length + 3) {
+    return first;
+  }
   if (_digit.hasMatch(first)) {
     // "1srar" and "olanakS1Z": digits that look like letters, inside a word.
     final spelled = _spelled(first);
@@ -362,6 +439,13 @@ List<String> missedStart(String line, List<ReadWord> second) {
   for (var i = 0; i < math.min(3, second.length); i++) {
     if (_difference(_plain(_Word(second[i].text).core), first) > .35) continue;
     final missed = second.take(i);
+    // A pencil line can cut a word in two, and its start was not missed.
+    if (missed.any((word) {
+      final part = _plain(_Word(word.text).core);
+      return part.length > 2 && first.startsWith(part);
+    })) {
+      return const [];
+    }
     return missed.every(
           (word) => word.confidence >= 50 && _missed.hasMatch(word.text),
         )
@@ -432,11 +516,7 @@ final _anyQuote = RegExp('["“”„\'’]');
 String _correct(List<String> words, TurkishWords known) {
   final out = [
     for (final word in words)
-      for (final part
-          in word
-              .replaceAllMapped(_noSpace, (match) => '${match[1]} ${match[2]}')
-              .split(' '))
-        _splitM(_restoreA(_restoreLetters(part, known), known), known),
+      _splitM(_restoreA(_restoreLetters(word, known), known), known),
   ];
   // "gelsey diniz": a gap within a word. One half at least is no word itself.
   for (var i = 0; i + 1 < out.length; i++) {
@@ -465,14 +545,40 @@ String _correct(List<String> words, TurkishWords known) {
 /// Verb forms such as "gelseydiniz" are not in the list.
 final _wished = RegExp(r's[ea]y$');
 final _ending = RegExp(r'^d[ıi](?:n[ıi]z|[mnk]|l[ae]r)?$');
-final _noSpace = RegExp(r'(\p{Ll}{2}[?!])(\p{Lu}\p{L})', unicode: true);
+
+/// Where a sentence begins right after another one, perhaps with quotation
+/// marks in between: `isterdiniz?","Tekrar`. Taken for one word, half of it
+/// would be lost.
+final _noSpace = RegExp(
+  '(\\p{Ll}{2}[?!]["”]?[,.]?)(["“„]?\\p{Lu}\\p{L})',
+  unicode: true,
+);
+
+/// A pencil line between two words: "ölçme_araçlarıdır".
+final _glued = RegExp(
+  r'(?<!\S)(\p{L}{3,})_(\p{L}{3,})(?=[.,;:]?(?:\s|$))',
+  unicode: true,
+);
+
+/// "özelliğil-5" for "özelliği 1-5".
+final _gluedRange = RegExp(
+  r'(\p{Ll}{4})[lI1]([-–]\d{1,2})(?!\S)',
+  unicode: true,
+);
 
 /// Corrects letters that cannot be right in Turkish. Every change must lead to
 /// one single word that exists; everything else stays as it was read.
 String _restoreLetters(String text, TurkishWords known) {
   if (text == 'Örneğin.') return 'Örneğin,';
+  if (text.endsWith(',.')) text = text.substring(0, text.length - 1);
   // The list has it, but in Turkish it is a "yeni" with a faded tail.
   if (text == 'veni') return 'yeni';
+  if (text == 'ye') return 've';
+  if (_largeI.hasMatch(text)) {
+    // "kIsımlara"
+    final small = text.replaceAll(_largeI, 'ı');
+    if (_isWord(_Word(small).core, known)) return small;
+  }
   final range = _range.firstMatch(text);
   if (range != null) return '${range[1]}1${range[2]}';
   final word = _Word(text);
@@ -508,6 +614,8 @@ String _restoreLetters(String text, TurkishWords known) {
       (core.length >= 6 && _mixesVowels(core) ? only(_vowelMarks(core)) : null);
   return fixed == null ? text : '${word.before}$fixed${word.after}';
 }
+
+final _largeI = RegExp(r'(?<=\p{Ll})I(?=\p{Ll})', unicode: true);
 
 /// A one that was read as a letter, as in "l-5".
 final _range = RegExp(r'^([("]?)[lIı]([-–]\d{1,2}[).,;"]*)$');
@@ -565,10 +673,21 @@ String _restoreA(String text, TurkishWords known) {
 
 final _misplacedU = RegExp('[aı][^aıoueiöü]+u');
 
+/// Words that no comma or full stop stands before.
+const _clinging = {'da', 'de', 'mı', 'mi', 'mu', 'mü'};
+final _specks = RegExp(r'^[.,]{1,2}$');
+
 /// A comma whose tail faded looks like a full stop, but no sentence starts with
 /// a small letter.
 String _comma(String text, String next, TurkishWords known) {
   final word = _Word(text), following = _Word(next);
+  if (_specks.hasMatch(word.after) &&
+      following.before.isEmpty &&
+      _clinging.contains(following.core) &&
+      word.core.length >= 4 &&
+      known.contains(word.core)) {
+    return '${word.before}${word.core}';
+  }
   final ends =
       word.after == '.' &&
       word.core.length >= 4 &&

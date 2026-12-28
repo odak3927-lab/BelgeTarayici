@@ -9,6 +9,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import 'card_fixer.dart';
 import 'page_fixer.dart';
+import 'page_image.dart';
 import 'phone_images.dart';
 
 /// The corrected pages and a PDF made from them.
@@ -16,17 +17,48 @@ typedef FixedPages = ({List<Uint8List> pages, Uint8List pdf});
 
 /// Corrects the pages in the background, so that the screen stays responsive.
 /// Returns null when no page needs correcting.
-Future<FixedPages?> fixPages(List<String> paths) => Isolate.run(() async {
-  final pages = <Uint8List>[];
-  var changed = false;
-  for (final path in paths) {
-    final original = await File(path).readAsBytes();
-    final fixed = fixPage(original);
-    changed = changed || fixed != null;
-    pages.add(fixed ?? original);
+Future<FixedPages?> fixPages(List<String> paths) async {
+  final fixed = List<Uint8List?>.filled(paths.length, null);
+  var next = 0;
+  Future<void> work() async {
+    while (next < paths.length) {
+      final index = next++;
+      fixed[index] = await _fixPage(paths[index]);
+    }
   }
-  if (!changed) return null;
-  return (pages: pages, pdf: await _pdfOf(pages));
+
+  // Two at a time; more would need too much memory at once.
+  await Future.wait([work(), work()]);
+  if (fixed.every((page) => page == null)) return null;
+  return Isolate.run(() async {
+    final pages = [
+      for (final (index, page) in fixed.indexed)
+        page ?? await File(paths[index]).readAsBytes(),
+    ];
+    return (pages: pages, pdf: await _pdfOf(pages));
+  });
+}
+
+/// Android reads and writes the picture, which is much quicker. Where it cannot,
+/// all of the work is done here.
+Future<Uint8List?> _fixPage(String path) async {
+  try {
+    final scan = await decodeOnPhone(path);
+    final fixed = await _cleaned(scan);
+    // Android keeps less of the colours than this app does at the same number.
+    return fixed == null ? null : await encodeOnPhone(fixed, 94);
+  } catch (error) {
+    debugPrint('Fixing with Android failed: $error');
+    return Isolate.run(() async => fixPage(await File(path).readAsBytes()));
+  }
+}
+
+Future<RawPicture?> _cleaned(RawPicture scan) => Isolate.run(() {
+  final page = cleanPage(
+    PageImage.fromRgba(scan.width, scan.height, scan.rgba),
+  );
+  if (page == null) return null;
+  return (width: page.width, height: page.height, rgba: page.toRgba());
 });
 
 /// A PDF of pages that did not come with one.

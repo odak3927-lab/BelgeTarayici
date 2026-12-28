@@ -13,7 +13,12 @@ import 'page_light.dart';
 Uint8List? fixPage(Uint8List jpeg) {
   final decoded = img.decodeJpg(jpeg);
   if (decoded == null) return null;
-  var page = PageImage.fromImage(decoded);
+  final fixed = cleanPage(PageImage.fromImage(decoded));
+  return fixed == null ? null : img.encodeJpg(fixed.toImage(), quality: 90);
+}
+
+/// [fixPage] for a page that is not compressed. May change [page] itself.
+PageImage? cleanPage(PageImage page) {
   var paper = PaperLight.find(page);
   if (paper == null) return null;
 
@@ -55,7 +60,7 @@ Uint8List? fixPage(Uint8List jpeg) {
     page = _upright(page, lean);
     changed = true;
   }
-  return changed ? img.encodeJpg(page.toImage(), quality: 90) : null;
+  return changed ? page : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -605,20 +610,28 @@ PageImage _upright(PageImage page, PageLean lean) {
   final extra = (math.max(lean.at(0).abs(), lean.at(1).abs()) * middle).ceil();
   final outWidth = w + 2 * extra;
   final out = Uint8List(outWidth * h * 3)..fillRange(0, outWidth * h * 3, 255);
+  final rgb = page.rgb;
   for (var y = 0; y < h; y++) {
     final down = y - middle;
-    for (var x = 0; x < outWidth; x++) {
-      // The place in the photo moves with the lean at that same place.
+    // The place in the photo moves with the lean at that same place. Along a
+    // row that is a straight line, so two points are enough.
+    double from(int x) {
       final flat = (x - extra) / w;
-      final from = x - extra + lean.at(flat + lean.at(flat) * down / w) * down;
-      final low = from.floor();
-      if (low < 0 || low + 1 >= w) continue;
-      final part = from - low;
-      final a = (y * w + low) * 3, o = (y * outWidth + x) * 3;
-      for (var c = 0; c < 3; c++) {
-        out[o + c] = (page.rgb[a + c] * (1 - part) + page.rgb[a + 3 + c] * part)
-            .round();
-      }
+      return x - extra + lean.at(flat + lean.at(flat) * down / w) * down;
+    }
+
+    final start = from(0), step = (from(outWidth) - start) / outWidth;
+    var o = y * outWidth * 3;
+    for (var x = 0; x < outWidth; x++, o += 3) {
+      final place = start + step * x;
+      if (place < 0) continue;
+      final low = place.toInt();
+      if (low + 1 >= w) break;
+      final part = ((place - low) * 256).toInt(), rest = 256 - part;
+      final a = (y * w + low) * 3;
+      out[o] = (rgb[a] * rest + rgb[a + 3] * part + 128) >> 8;
+      out[o + 1] = (rgb[a + 1] * rest + rgb[a + 4] * part + 128) >> 8;
+      out[o + 2] = (rgb[a + 2] * rest + rgb[a + 5] * part + 128) >> 8;
     }
   }
   return PageImage(outWidth, h, out);

@@ -81,6 +81,11 @@ class PhoneImages {
         image.recycle()
     }
 
+    fun encode(picture: Map<String, Any>, quality: Int): ByteArray {
+        val image = bitmap(picture)
+        return jpeg(image, quality).also { image.recycle() }
+    }
+
     fun close(id: Int) {
         synchronized(photos) { photos.remove(id) }?.recycle()
     }

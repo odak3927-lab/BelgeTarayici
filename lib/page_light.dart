@@ -26,6 +26,9 @@ class PaperLight {
 
   final SmallCopy _small;
 
+  /// What [_strokes] gave for the page that [find] looked at.
+  List<double?>? _found;
+
   /// The colour that blank paper has at every small pixel, 0 to 255.
   final List<Float32List> _level;
 
@@ -142,7 +145,9 @@ class PaperLight {
       if (paper[i] != 0 && light[i] < usual * .6) dim++;
     }
     if (dim > found * .25) return null;
-    final written = result._strokes(page).where((value) => value != null);
+    final strokes = result._strokes(page);
+    if (!result.isWhite) result._found = strokes;
+    final written = strokes.where((value) => value != null);
     return result.isWhite || written.length >= 3 ? result : null;
   }
 
@@ -152,7 +157,7 @@ class PaperLight {
     final w = _small.width, h = _small.height, scale = _small.scale;
     const cell = _cell;
     final cols = (w / cell).ceil(), rows = (h / cell).ceil();
-    final dark = _everywhere(_strokes(page), cols, rows);
+    final dark = _everywhere(_found ?? _strokes(page), cols, rows);
     if (isWhite && dark.every((value) => value < .4)) return false;
 
     // What becomes black, in parts of the paper's brightness.
@@ -167,57 +172,76 @@ class PaperLight {
       h,
       1,
     );
-    final columns = [for (var x = 0; x < page.width; x++) _Mix(x, scale, w)];
-    final cells = [
-      for (var x = 0; x < page.width; x++) _Mix(x, scale * cell, cols),
-    ];
-    final values = Float64List(3), prints = Float64List(3);
+    // Between the small pixels everything changes evenly: first down to the
+    // height of a row, then along it.
+    final columns = _Mixes(page.width, scale, w);
+    final cells = _Mixes(page.width, scale * cell, cols);
+    final [reds, greens, blues] = [for (var c = 0; c < 3; c++) Float64List(w)];
+    final parts = Float64List(w), blacks = Float64List(cols);
+    void at(_Mix row, List<num> from, Float64List to) {
+      final length = to.length;
+      final top = row.low * length, bottom = row.high * length;
+      for (var x = 0; x < length; x++) {
+        to[x] = from[top + x] + (from[bottom + x] - from[top + x]) * row.part;
+      }
+    }
+
+    final rgb = page.rgb;
     for (var y = 0; y < page.height; y++) {
-      final row = _Mix(y, scale, h), cellRow = _Mix(y, scale * cell, rows);
-      final top = row.low * w, bottom = row.high * w;
-      final cellTop = cellRow.low * cols, cellBottom = cellRow.high * cols;
+      final row = _Mix(y, scale, h);
+      at(row, _level[0], reds);
+      at(row, _level[1], greens);
+      at(row, _level[2], blues);
+      at(row, soft, parts);
+      at(_Mix(y, scale * cell, rows), black, blacks);
       var i = y * page.width * 3;
-      for (var x = 0; x < page.width; x++) {
-        final at = columns[x], c = cells[x];
-        final from = cellRow.of(
-          c.of(black[cellTop + c.low], black[cellTop + c.high]),
-          c.of(black[cellBottom + c.low], black[cellBottom + c.high]),
-        );
-        final part =
-            row.of(
-              at.of(soft[top + at.low], soft[top + at.high]),
-              at.of(soft[bottom + at.low], soft[bottom + at.high]),
-            ) /
-            255;
-        var lightest = 0.0;
-        for (var c = 0; c < 3; c++) {
-          final channel = _level[c];
-          final level = row.of(
-            at.of(channel[top + at.low], channel[top + at.high]),
-            at.of(channel[bottom + at.low], channel[bottom + at.high]),
-          );
-          values[c] = page.rgb[i + c] / math.max(20, level);
-          prints[c] = (values[c] - from) / (white - from);
-          if (prints[c] > lightest) lightest = prints[c];
+      for (var x = 0; x < page.width; x++, i += 3) {
+        final low = columns.low[x], high = columns.high[x];
+        final mix = columns.part[x];
+        final r = rgb[i] / _paper(reds[low] + (reds[high] - reds[low]) * mix);
+        final g =
+            rgb[i + 1] /
+            _paper(greens[low] + (greens[high] - greens[low]) * mix);
+        final b =
+            rgb[i + 2] / _paper(blues[low] + (blues[high] - blues[low]) * mix);
+        final part = (parts[low] + (parts[high] - parts[low]) * mix) / 255;
+        if (part == 0 && r >= white && g >= white && b >= white) {
+          rgb[i] = rgb[i + 1] = rgb[i + 2] = 255;
+          continue;
         }
+        final cellLow = blacks[cells.low[x]], cellHigh = blacks[cells.high[x]];
+        final from = cellLow + (cellHigh - cellLow) * cells.part[x];
+        final red = (r - from) / (white - from);
+        final green = (g - from) / (white - from);
+        final blue = (b - from) / (white - from);
         // Where the camera saw the writing blurred, thin strokes are paler than
         // thick ones and would break. Bright colours stay as they are.
-        final stronger = lightest < 1
+        final lightest = red > green
+            ? (red > blue ? red : blue)
+            : (green > blue ? green : blue);
+        final stronger = lightest > 0 && lightest < 1
             ? 1 - math.min(.7, from * 1.4) * (1 - lightest)
             : 1.0;
-        for (var c = 0; c < 3; c++) {
-          final print = prints[c] > 0 ? prints[c] * stronger : prints[c];
-          final result = (print + (values[c] - print) * part) * 255;
-          page.rgb[i++] = result <= 0
-              ? 0
-              : result >= 255
-              ? 255
-              : result.round();
-        }
+        rgb[i] = _byte(red, r, part, stronger);
+        rgb[i + 1] = _byte(green, g, part, stronger);
+        rgb[i + 2] = _byte(blue, b, part, stronger);
       }
     }
     _removeGrain(page);
     return true;
+  }
+
+  static double _paper(double level) => level < 20 ? 20 : level;
+
+  /// The new value of one colour: [print] in writing, [value] in a picture.
+  static int _byte(double print, double value, double part, double stronger) {
+    if (print > 0) print *= stronger;
+    final result = (print + (value - print) * part) * 255;
+    return result <= 0
+        ? 0
+        : result >= 255
+        ? 255
+        : (result + .5).toInt();
   }
 
   /// Grain of a dark photo is not writing: single grey dots on white paper.
@@ -462,6 +486,25 @@ void _framed(
       paper.fillRange(y * w + left, y * w + right + 1, 0);
     }
   }
+}
+
+/// A [_Mix] for every one of [length] pixels.
+class _Mixes {
+  _Mixes(int length, int size, int count)
+    : low = Int32List(length),
+      high = Int32List(length),
+      part = Float64List(length) {
+    for (var i = 0; i < length; i++) {
+      final mix = _Mix(i, size, count);
+      low[i] = mix.low;
+      high[i] = mix.high;
+      part[i] = mix.part;
+    }
+  }
+
+  final Int32List low;
+  final Int32List high;
+  final Float64List part;
 }
 
 /// Where a pixel lies between the centres of two larger ones.

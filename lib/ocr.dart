@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
@@ -20,6 +22,25 @@ Future<TurkishWords>? _known;
 /// misreads faded Turkish letters. Tesseract, which knows Turkish words, then
 /// reads every line again and corrects it. Both run on the phone.
 Future<PageText> readPageOnPhone(String imagePath) async {
+  // Tesseract gets ready while Google's recogniser is at work.
+  unawaited(_tell('open', {'image': imagePath}));
+  try {
+    return await _readPage(imagePath);
+  } finally {
+    unawaited(_tell('close', null));
+  }
+}
+
+/// For calls whose failure shows later, when the lines are read.
+Future<void> _tell(String method, Object? arguments) async {
+  try {
+    await _tesseract.invokeMethod<void>(method, arguments);
+  } catch (error) {
+    debugPrint('Tesseract, $method: $error');
+  }
+}
+
+Future<PageText> _readPage(String imagePath) async {
   final recognizer = TextRecognizer();
   final RecognizedText result;
   try {

@@ -4,31 +4,90 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.system.Os
 import com.googlecode.tesseract.android.TessBaseAPI
 import com.googlecode.tesseract.android.TessBaseAPI.PageIteratorLevel.RIL_WORD
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
-/** Reads single lines of a page with Tesseract, which knows Turkish words. */
+/**
+ * Reads single lines of a page with Tesseract, which knows Turkish words.
+ *
+ * Several readers share the lines. They and the page stay in memory until
+ * [close], because the same page is read more than once.
+ */
 class LineReader(private val context: Context) {
+    private val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+    private val readers = mutableListOf<TessBaseAPI>()
+    private var page: Bitmap? = null
+    private var pagePath: String? = null
+
+    /** Gets everything ready, so that [read] need not wait for it. */
+    fun open(imagePath: String) {
+        if (pagePath != imagePath) {
+            page?.recycle()
+            page = null
+            pagePath = null
+            page = BitmapFactory.decodeFile(imagePath) ?: throw IOException("Unreadable page")
+            pagePath = imagePath
+        }
+        val folder = dataFolder().path
+        // By itself, Tesseract splits up the work on every single line, and its
+        // threads mostly wait for each other. One thread for each reader is
+        // quicker. This only counts before Tesseract is used for the first time.
+        Os.setenv("OMP_THREAD_LIMIT", "1", true)
+        while (readers.size < threads) {
+            val api = TessBaseAPI()
+            if (!api.init(folder, "tur", TessBaseAPI.OEM_LSTM_ONLY)) {
+                api.recycle()
+                // Fewer readers are slower, but read just as well.
+                check(readers.isNotEmpty()) { "Tesseract did not start" }
+                break
+            }
+            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_LINE)
+            readers += api
+        }
+    }
+
+    fun close() {
+        readers.forEach { it.recycle() }
+        readers.clear()
+        page?.recycle()
+        page = null
+        pagePath = null
+    }
+
     /**
      * [boxes] holds left, top, right and bottom of every line in pixels. The
      * answer holds, for every line, its words with a confidence from 0 to 100.
      * A [tight] cut gives another reading of a line that was unclear.
      */
     fun read(imagePath: String, boxes: List<List<Int>>, tight: Boolean): List<List<Map<String, Any>>> {
-        val page = BitmapFactory.decodeFile(imagePath) ?: throw IOException("Unreadable page")
-        val api = TessBaseAPI()
-        try {
-            check(api.init(dataFolder().path, "tur", TessBaseAPI.OEM_LSTM_ONLY)) {
-                "Tesseract did not start"
+        open(imagePath)
+        val image = page!!
+        val lines = arrayOfNulls<List<Map<String, Any>>>(boxes.size)
+        val next = AtomicInteger()
+        val failure = AtomicReference<Throwable>()
+        val workers = readers.map { api ->
+            thread {
+                try {
+                    while (failure.get() == null) {
+                        val index = next.getAndIncrement()
+                        if (index >= boxes.size) break
+                        val (left, top, right, bottom) = boxes[index]
+                        lines[index] = readLine(api, image, left, top, right, bottom, tight)
+                    }
+                } catch (error: Throwable) {
+                    failure.set(error)
+                }
             }
-            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_LINE)
-            return boxes.map { (left, top, right, bottom) -> readLine(api, page, left, top, right, bottom, tight) }
-        } finally {
-            api.recycle()
-            page.recycle()
         }
+        workers.forEach { it.join() }
+        failure.get()?.let { throw it }
+        return lines.map { it!! }
     }
 
     private fun readLine(

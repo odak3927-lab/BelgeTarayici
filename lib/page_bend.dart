@@ -41,26 +41,38 @@ class PageBend {
 ///
 /// Straight lines pile their ink up in few pixel rows, with clean gaps in
 /// between. So the best bend is the one with the most uneven row totals.
-PageBend? findBend(Uint8List luma, int width, int height) {
-  final ink = _inkPoints(luma, width, height);
+PageBend? findBend(Uint8List luma, int width, int height) =>
+    _findBend(_writing(luma, width, height), height / width);
+
+PageBend? _findBend(_Writing writing, double aspect) {
+  final ink = _inkPoints(writing);
   if (ink.x.length < 400) return null;
 
   // Rows are measured in 1/600 of the page width.
   const rowsPerWidth = 600.0;
-  final aspect = height / width;
   final margin = (rowsPerWidth * 0.3).ceil();
   final rows = Float64List((rowsPerWidth * aspect).ceil() + 2 * margin + 2);
 
-  double score(List<double> values) {
-    final bend = PageBend(values);
+  // Looks at every [skip]th point only.
+  double score(List<double> values, int skip) {
+    final [tilt, tiltEnd, curve, curveEnd, wave, curlLeft, curlRight] = values;
+    double offset(double x, double y) {
+      final left = -x - .4, right = x - .4;
+      return x *
+              (tilt +
+                  (tiltEnd - tilt) * y +
+                  x * (curve + (curveEnd - curve) * y + x * wave)) +
+          (left > 0 ? curlLeft * left * left : 0) +
+          (right > 0 ? curlRight * right * right : 0);
+    }
+
     rows.fillRange(0, rows.length, 0);
-    for (var i = 0; i < ink.x.length; i++) {
-      final y = ink.y[i];
-      final first = y - bend.offset(ink.x[i], y) / aspect;
-      final flat = y - bend.offset(ink.x[i], first) / aspect;
+    for (var i = 0; i < ink.x.length; i += skip) {
+      final x = ink.x[i], y = ink.y[i];
+      final flat = y - offset(x, y - offset(x, y) / aspect) / aspect;
       final row = flat * aspect * rowsPerWidth + margin;
-      final low = row.floor();
-      if (low < 0 || low + 1 >= rows.length) continue;
+      final low = row.toInt();
+      if (row < 0 || low + 1 >= rows.length) continue;
       rows[low] += low + 1 - row;
       rows[low + 1] += row - low;
     }
@@ -71,18 +83,21 @@ PageBend? findBend(Uint8List luma, int width, int height) {
     return sum;
   }
 
-  // A plain tilt first (up to about 9 degrees), then the finer shape.
-  final flatScore = score(const [0, 0, 0, 0, 0, 0, 0]);
-  var best = <double>[0, 0, 0, 0, 0, 0, 0];
-  var bestScore = flatScore;
+  const flat = <double>[0, 0, 0, 0, 0, 0, 0];
+  var best = flat;
+  var bestScore = 0.0;
+  // A few points show the rough shape, so most are kept for the fine steps.
+  var skip = 4;
   void attempt(List<double> values) {
-    final value = score(values);
+    final value = score(values, skip);
     if (value > bestScore) {
       bestScore = value;
       best = values;
     }
   }
 
+  // A plain tilt first (up to about 9 degrees), then the finer shape.
+  attempt(flat);
   for (var top = -20; top <= 20; top++) {
     for (var bottom = top - 8; bottom <= top + 8; bottom++) {
       if (bottom.abs() > 20) continue;
@@ -92,7 +107,14 @@ PageBend? findBend(Uint8List luma, int width, int height) {
   const limits = [.09, .09, .04, .04, .04, .12, .12];
   // Curl reaches its full height only at the very side of the page.
   const sizes = [1, 1, 1, 1, 1, 3, 3];
-  for (final step in const [.004, .002, .001, .0005]) {
+  for (final (step, points) in const [
+    (.004, 2),
+    (.002, 2),
+    (.001, 1),
+    (.0005, 1),
+  ]) {
+    skip = points;
+    bestScore = score(best, skip);
     for (var round = 0; round < 12; round++) {
       final before = bestScore;
       for (var i = 0; i < best.length; i++) {
@@ -104,6 +126,7 @@ PageBend? findBend(Uint8List luma, int width, int height) {
       if (bestScore == before) break;
     }
   }
+  final flatScore = score(flat, 1);
 
   final bend = PageBend(best);
   if (bestScore < flatScore * 1.15 || bend.largest < .003) return null;
@@ -112,18 +135,17 @@ PageBend? findBend(Uint8List luma, int width, int height) {
 
 typedef _Ink = ({Float64List x, Float64List y});
 
-/// Dark strokes on lighter paper, away from the page's edges.
-///
-/// Pictures are left out as well as they can be told from writing: they have
-/// much more ink.
-_Ink _inkPoints(
-  Uint8List luma,
-  int width,
-  int height, {
-  double edge = .05,
-  int most = 25000,
-  bool writingOnly = false,
-}) {
+/// A small copy of the page, the brightness around every pixel, and how much
+/// ink there is.
+typedef _Writing = ({
+  int w,
+  int h,
+  Uint8List small,
+  Uint8List around,
+  Uint8List dense,
+});
+
+_Writing _writing(Uint8List luma, int width, int height) {
   final scale = math.max(1, (width / 700).round());
   final w = width ~/ scale, h = height ~/ scale;
   final small = Uint8List(w * h);
@@ -144,7 +166,26 @@ _Ink _inkPoints(
   for (var i = 0; i < marks.length; i++) {
     if (small[i] < around[i] - 30 || small[i] < 90) marks[i] = 255;
   }
-  final dense = boxMean(marks, w, h, 14);
+  return (
+    w: w,
+    h: h,
+    small: small,
+    around: around,
+    dense: boxMean(marks, w, h, 14),
+  );
+}
+
+/// Dark strokes on lighter paper, away from the page's edges.
+///
+/// Pictures are left out as well as they can be told from writing: they have
+/// much more ink.
+_Ink _inkPoints(
+  _Writing writing, {
+  double edge = .05,
+  int most = 25000,
+  bool writingOnly = false,
+}) {
+  final (:w, :h, :small, :around, :dense) = writing;
   final xs = <double>[], ys = <double>[];
   final edgeX = (w * edge).round(), edgeY = (h * .02).round();
   for (var y = edgeY; y < h - edgeY; y++) {
@@ -199,19 +240,11 @@ class PageCurl {
 }
 
 /// Follows the lines of a page that [bend] makes level in the middle.
-PageCurl? findCurl(Uint8List luma, int width, int height, PageBend bend) {
-  final ink = _inkPoints(
-    luma,
-    width,
-    height,
-    edge: .015,
-    most: 60000,
-    writingOnly: true,
-  );
+PageCurl? _findCurl(_Writing writing, double aspect, PageBend bend) {
+  final ink = _inkPoints(writing, edge: .015, most: 60000, writingOnly: true);
   if (ink.x.length < 2000) return null;
   const count = 72;
   const rowsPerWidth = 1000.0;
-  final aspect = height / width;
   final scale = aspect * rowsPerWidth;
   const margin = 60;
   final length = scale.ceil() + 2 * margin;
@@ -241,11 +274,13 @@ PageCurl? findCurl(Uint8List luma, int width, int height, PageBend bend) {
     }
     var total = 0.0;
     const around = 14;
+    var near = 0.0;
+    for (var i = 0; i < 2 * around; i++) {
+      near += soft[i];
+    }
     for (var i = around; i < length - around; i++) {
-      var near = 0.0;
-      for (var j = i - around; j <= i + around; j++) {
-        near += soft[j];
-      }
+      near += soft[i + around];
+      if (i > around) near -= soft[i - around - 1];
       out[i] = soft[i] - near / (2 * around + 1);
       total += out[i] * out[i];
     }
@@ -270,17 +305,39 @@ PageCurl? findCurl(Uint8List luma, int width, int height, PageBend bend) {
     }
   }
 
+  // Every point as its row and its part in the top, middle and bottom offset.
+  Float64List prepared(List<List<double>> strips) {
+    final out = Float64List(
+      strips.fold(0, (sum, strip) => sum + strip.length) * 4,
+    );
+    var i = 0;
+    for (final strip in strips) {
+      for (final y in strip) {
+        out[i++] = y * scale + margin + .5;
+        out[i++] = (1 - y) * (1 - 2 * y);
+        out[i++] = 4 * y * (1 - y);
+        out[i++] = y * (2 * y - 1);
+      }
+    }
+    return out;
+  }
+
   double fit(
     Float64List lines,
-    List<double> strip,
+    Float64List strip,
     (double, double, double) at,
   ) {
+    final (top, middle, bottom) = at;
     var sum = 0.0;
-    for (final y in strip) {
-      final row = (y * scale - PageCurl._curve(at, y) + margin).round();
-      if (row >= 0 && row < length) sum += lines[row];
+    for (var i = 0; i < strip.length; i += 4) {
+      final row =
+          strip[i] -
+          top * strip[i + 1] -
+          middle * strip[i + 2] -
+          bottom * strip[i + 3];
+      if (row >= 0 && row < length) sum += lines[row.toInt()];
     }
-    return sum / strip.length;
+    return sum * 4 / strip.length;
   }
 
   final found = List.filled(count, (0.0, 0.0, 0.0));
@@ -305,7 +362,7 @@ PageCurl? findCurl(Uint8List luma, int width, int height, PageBend bend) {
         last.$3 + step.$3,
       );
       final before = i - way;
-      final strip = [...rows[i], ...rows[before]];
+      final strip = prepared([rows[i], rows[before]]);
       var best = expected;
       if (rows[i].length >= 60) {
         final lines = pattern(sums);
@@ -370,14 +427,12 @@ PageCurl? findCurl(Uint8List luma, int width, int height, PageBend bend) {
     for (var i = 0; i < count; i++) {
       final before = now[math.max(0, i - 1)];
       final after = now[math.min(count - 1, i + 1)];
-      final strip = rows[i].length >= 120
-          ? rows[i]
-          : [
-              if (i > 0) ...rows[i - 1],
-              ...rows[i],
-              if (i + 1 < count) ...rows[i + 1],
-            ];
-      if (strip.length < 120) continue;
+      final strip = prepared([
+        if (rows[i].length < 120 && i > 0) rows[i - 1],
+        rows[i],
+        if (rows[i].length < 120 && i + 1 < count) rows[i + 1],
+      ]);
+      if (strip.length < 120 * 4) continue;
       final (top, centre, bottom) = now[i];
       var bestScore = double.negativeInfinity;
       for (var a = -2; a <= 2; a++) {
@@ -441,12 +496,11 @@ PageCurl? findCurl(Uint8List luma, int width, int height, PageBend bend) {
 /// the fold of a book their width back. Returns null when the page is straight.
 PageImage? straighten(PageImage page) {
   final w = page.width, h = page.height;
-  final luma = page.luma();
-  final bend = findBend(luma, w, h);
-  final curl = findCurl(
-    luma,
-    w,
-    h,
+  final writing = _writing(page.luma(), w, h);
+  final bend = _findBend(writing, h / w);
+  final curl = _findCurl(
+    writing,
+    h / w,
     bend ?? const PageBend([0, 0, 0, 0, 0, 0, 0]),
   );
   double offset(double x, double y) =>
@@ -476,26 +530,33 @@ PageImage? straighten(PageImage page) {
   }
 
   measure(below, 0);
+  final lefts = Int32List(outWidth), rights = Int32List(outWidth);
+  final across = Int32List(outWidth);
+  for (var x = 0; x < outWidth; x++) {
+    lefts[x] = columns[x].floor();
+    rights[x] = math.min(lefts[x] + 1, w - 1);
+    across[x] = ((columns[x] - lefts[x]) * 256).round();
+  }
+  final rgb = page.rgb, next = w * 3;
   for (var row = 0; row < outHeight; row++) {
     if (row % block == 0) {
       above.setAll(0, below);
       measure(below, row + block);
     }
     final part = row % block / block;
-    for (var x = 0; x < outWidth; x++) {
+    var o = row * outWidth * 3;
+    for (var x = 0; x < outWidth; x++, o += 3) {
       final fromY = row - extra + above[x] + (below[x] - above[x]) * part;
-      final low = fromY.floor();
-      if (low < 0 || low + 1 >= h) continue;
-      final left = columns[x].floor(), right = math.min(left + 1, w - 1);
-      final down = fromY - low, across = columns[x] - left;
-      final a = (low * w + left) * 3, b = (low * w + right) * 3;
-      final o = (row * outWidth + x) * 3, next = w * 3;
+      if (fromY < 0) continue;
+      final low = fromY.toInt();
+      if (low + 1 >= h) continue;
+      final down = ((fromY - low) * 256).toInt(), side = across[x];
+      final a = (low * w + lefts[x]) * 3, b = (low * w + rights[x]) * 3;
       for (var c = 0; c < 3; c++) {
-        final top = page.rgb[a + c] * (1 - across) + page.rgb[b + c] * across;
+        final top = rgb[a + c] * (256 - side) + rgb[b + c] * side;
         final bottom =
-            page.rgb[a + next + c] * (1 - across) +
-            page.rgb[b + next + c] * across;
-        out[o + c] = (top * (1 - down) + bottom * down).round();
+            rgb[a + next + c] * (256 - side) + rgb[b + next + c] * side;
+        out[o + c] = (top * (256 - down) + bottom * down + 32768) >> 16;
       }
     }
   }

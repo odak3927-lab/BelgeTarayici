@@ -8,26 +8,34 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val reader by lazy { LineReader(applicationContext) }
 
     /** Two, because the front is still being cut when the back is taken. */
     private val imageWorkers = Executors.newFixedThreadPool(2)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        val reader = LineReader(applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "belge_tarayici/ocr")
             .setMethodCallHandler { call, result ->
-                if (call.method != "readLines") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                val image = call.argument<String>("image")!!
-                val boxes = call.argument<List<List<Int>>>("boxes")!!
-                val tight = call.argument<Boolean>("tight")!!
                 worker.execute {
                     try {
-                        val lines = reader.read(image, boxes, tight)
-                        runOnUiThread { result.success(lines) }
+                        val answer: Any? = when (call.method) {
+                            "open" -> {
+                                reader.open(call.argument("image")!!)
+                                null
+                            }
+                            "readLines" -> reader.read(
+                                call.argument("image")!!,
+                                call.argument("boxes")!!,
+                                call.argument("tight")!!,
+                            )
+                            "close" -> {
+                                reader.close()
+                                null
+                            }
+                            else -> throw IllegalArgumentException(call.method)
+                        }
+                        runOnUiThread { result.success(answer) }
                     } catch (error: Throwable) {
                         runOnUiThread { result.error("ocr", error.toString(), null) }
                     }
@@ -70,6 +78,7 @@ class MainActivity : FlutterActivity() {
             images.close(call.argument("id")!!)
             null
         }
+        "encode" -> images.encode(call.argument("picture")!!, call.argument("quality")!!)
         "decode" -> images.decode(call.argument("path")!!)
         "compose" -> images.compose(
             call.argument("width")!!,
@@ -81,6 +90,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        worker.execute { reader.close() }
         worker.shutdown()
         imageWorkers.shutdown()
         super.onDestroy()
