@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
+import 'arrange_page.dart';
 import 'backup.dart';
 import 'card_page.dart';
 import 'document_page.dart';
@@ -167,6 +169,8 @@ class _HomePageState extends State<HomePage> {
             // It is worth another try after the next start.
             if (page.problem != null) _unreadable.add(path);
             pages.add(page);
+            // The pages may be changing just now.
+            if (!mounted || _covered) return;
           }
           if (!_unreadable.contains(path)) {
             await widget.store.saveText(
@@ -420,7 +424,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _open(ScannedDocument document, {int startPage = 0}) => _show(
+  Future<void> _open(
+    ScannedDocument document, {
+    int startPage = 0,
+    String search = '',
+  }) => _show(
     document,
     DocumentPage(
       document: document,
@@ -428,6 +436,7 @@ class _HomePageState extends State<HomePage> {
       sharing: widget.sharing,
       readPage: widget.readPage,
       startPage: startPage,
+      search: search,
     ),
   );
 
@@ -448,7 +457,42 @@ class _HomePageState extends State<HomePage> {
     _covered = false;
     // The user may have changed the pages, or had the text read.
     _texts.remove(document.directory.path);
+    if (p.isWithin(document.directory.path, _partial.path)) {
+      _partial = (path: '', pages: []);
+    }
     await _guard(_reload, 'Taramalar okunamadı.');
+  }
+
+  /// Makes one document of [chosen], page after page as they were ticked.
+  Future<void> _merge(List<ScannedDocument> chosen) async {
+    final folders = {for (final document in chosen) document.folder};
+    _covered = true;
+    final made = await Navigator.of(context).push(
+      MaterialPageRoute<ScannedDocument>(
+        builder: (_) {
+          final pages = [
+            for (final document in chosen)
+              for (var i = 0; i < document.pagePaths.length; i++)
+                (document: document, page: i),
+          ];
+          return ArrangePage(
+            title: 'Birleştir',
+            pages: pages,
+            save: (order) => widget.store.combine(
+              [for (final index in order) pages[index]],
+              name: defaultName(DateTime.now(), 'Birleşik'),
+              folder: folders.length == 1 ? folders.single : null,
+            ),
+          );
+        },
+      ),
+    );
+    _covered = false;
+    if (made != null && mounted) setState(() => _chosen = null);
+    await _guard(_reload, 'Taramalar okunamadı.');
+    if (made == null || !mounted) return;
+    _notify('Birleşik belge kaydedildi. Öbür belgeler de listede duruyor.');
+    await _open(made);
   }
 
   /// The names of all folders in the order of the alphabet.
@@ -616,10 +660,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   AppBar _choosingBar() {
-    final chosen = [
+    final byPath = {
       for (final document in _documents ?? const <ScannedDocument>[])
-        if (_chosen!.contains(document.directory.path)) document,
-    ];
+        document.directory.path: document,
+    };
+    // In the order in which they were ticked.
+    final chosen = [for (final path in _chosen!) ?byPath[path]];
     return AppBar(
       leading: IconButton(
         onPressed: () => setState(() => _chosen = null),
@@ -639,11 +685,6 @@ class _HomePageState extends State<HomePage> {
           icon: const Icon(Icons.select_all),
         ),
         IconButton(
-          onPressed: chosen.isEmpty ? null : () => _move(chosen),
-          tooltip: 'Seçilenleri klasöre taşı',
-          icon: const Icon(Icons.drive_file_move_outlined),
-        ),
-        IconButton(
           onPressed: chosen.isEmpty ? null : () => _share(chosen),
           tooltip: 'Seçilenleri paylaş',
           icon: const Icon(Icons.share_outlined),
@@ -652,6 +693,21 @@ class _HomePageState extends State<HomePage> {
           onPressed: chosen.isEmpty ? null : () => _delete(chosen),
           tooltip: 'Seçilenleri sil',
           icon: const Icon(Icons.delete_outline),
+        ),
+        PopupMenuButton<void>(
+          enabled: chosen.isNotEmpty,
+          tooltip: 'Seçilenler menüsü',
+          itemBuilder: (_) => [
+            PopupMenuItem(
+              onTap: () => _move(chosen),
+              child: const Text('Klasöre taşı'),
+            ),
+            PopupMenuItem(
+              enabled: chosen.length > 1,
+              onTap: () => _merge(chosen),
+              child: const Text('Tek belgede birleştir'),
+            ),
+          ],
         ),
       ],
     );
@@ -903,7 +959,7 @@ class _HomePageState extends State<HomePage> {
             ),
       selected: chosen?.contains(document.directory.path) ?? false,
       onTap: () => chosen == null
-          ? _open(document, startPage: page ?? 0)
+          ? _open(document, startPage: page ?? 0, search: _search.text)
           : _choose(document),
       onLongPress: () => _choose(document),
       trailing: chosen != null

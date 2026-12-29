@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 
 import 'document_store.dart';
@@ -8,14 +9,16 @@ import 'share.dart';
 import 'word_file.dart';
 
 /// Shares [documents] as PDFs that can be searched. What was not read before is
-/// read first; the user may send them without waiting for that.
+/// read first; the user may send them without waiting for that. With a
+/// [password] they open only with that.
 Future<void> sharePdfs(
   BuildContext context,
   List<ScannedDocument> documents,
   DocumentStore store,
   Sharing sharing,
-  ReadPageFunction readPage,
-) async {
+  ReadPageFunction readPage, {
+  String? password,
+}) async {
   final lines = <String, List<List<PageLine>>>{};
   final unread = <ScannedDocument>[];
   for (final document in documents) {
@@ -41,15 +44,49 @@ Future<void> sharePdfs(
   }
   await sharing.pdfs(documents, (document) async {
     final read = lines[document.pdfPath];
-    if (read == null || read.every((page) => page.isEmpty)) return null;
+    final empty = read == null || read.every((page) => page.isEmpty);
+    if (empty && password == null) return null;
     try {
-      return await makeSearchable(document, read);
+      return await buildPdf(
+        await store.pdfPages(document),
+        lines: read ?? const [],
+        font: await rootBundle.load('assets/font/bos.ttf'),
+        password: password,
+      );
     } catch (error, stack) {
+      // Never without the password that the user asked for.
+      if (password != null) rethrow;
       // The PDF as it was saved is better than none.
       debugPrint('Searchable PDF failed: $error\n$stack');
       return null;
     }
   });
+}
+
+/// The lines of every page of [document]. Reads them if that was not done yet;
+/// null when the user does not want to wait or the reading fails.
+Future<List<List<PageLine>>?> linesOf(
+  BuildContext context,
+  ScannedDocument document,
+  DocumentStore store,
+  ReadPageFunction readPage,
+) async {
+  final saved = await store.savedLines(document);
+  if (saved != null || !context.mounted) return saved;
+  List<List<PageLine>>? lines;
+  final go = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => _ReadingDialog(
+      documents: [document],
+      store: store,
+      readPage: readPage,
+      message: 'Belgenin içinde arama yapılabilsin diye yazı bir kez okunuyor.',
+      onRead: (_, pages) => lines = [for (final page in pages) page.lines],
+    ),
+  );
+  if (go == true && lines == null) throw StateError('Nothing could be read');
+  return lines;
 }
 
 /// Shares the text of [document] as a Word file.

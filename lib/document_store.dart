@@ -1,11 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show ImageDescriptor, ImmutableBuffer, Rect, Size;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'document_fixer.dart';
 import 'page_lines.dart';
+import 'searchable_pdf.dart';
+import 'signature.dart';
 
 /// A saved scan: one PDF plus a JPEG of every page.
 ///
@@ -32,13 +35,29 @@ class ScannedDocument {
   /// The name of the folder the user has put it in.
   final String? folder;
 
-  String get pdfPath => p.join(
+  String get pdfPath => pdfPathIn(directory);
+
+  String pdfPathIn(Directory directory) => p.join(
     directory.path,
     hasFixed && !showsOriginal
         ? DocumentStore.fixedPdfFileName
         : DocumentStore.pdfFileName,
   );
+
+  /// The same version in another place. The pages are not looked for there.
+  ScannedDocument movedTo(Directory directory) => ScannedDocument(
+    directory: directory,
+    name: name,
+    createdAt: createdAt,
+    pagePaths: pagePaths,
+    hasFixed: hasFixed,
+    showsOriginal: showsOriginal,
+    folder: folder,
+  );
 }
+
+/// One page of a document, counted from zero.
+typedef PageRef = ({ScannedDocument document, int page});
 
 /// Keeps scans in the app's private storage, one folder per document.
 class DocumentStore {
@@ -50,6 +69,7 @@ class DocumentStore {
   static const _textVersion = 12;
   static const _metaFileName = 'bilgi.json';
   static const _pendingPrefix = '.yeni-';
+  static const _replacedPrefix = '.eski-';
 
   final Directory root;
   final Future<FixedPages?> Function(List<String> paths) fix;
@@ -58,10 +78,22 @@ class DocumentStore {
   Future<List<ScannedDocument>> list() async {
     if (!await root.exists()) return [];
     final documents = <ScannedDocument>[];
-    await for (final entry in root.list()) {
+    for (var entry in await root.list().toList()) {
       if (entry is! Directory) continue;
+      final name = p.basename(entry.path);
       // Left over from a save that was interrupted.
-      if (p.basename(entry.path).startsWith(_pendingPrefix)) continue;
+      if (name.startsWith(_pendingPrefix)) continue;
+      if (name.startsWith(_replacedPrefix)) {
+        final whole = Directory(
+          p.join(root.path, name.substring(_replacedPrefix.length)),
+        );
+        if (await whole.exists()) {
+          await entry.delete(recursive: true);
+          continue;
+        }
+        // The new pages did not get here in time, so the old ones still count.
+        entry = await entry.rename(whole.path);
+      }
       final document = await _read(entry);
       if (document != null) documents.add(document);
     }
@@ -131,6 +163,217 @@ class DocumentStore {
     await File('$pdf.tmp').rename(pdf);
     return (await _read(document.directory))!;
   }
+
+  /// Makes a new document from [pages] as they are shown now. The documents they
+  /// come from stay as they are.
+  Future<ScannedDocument> combine(
+    List<PageRef> pages, {
+    required String name,
+    String? folder,
+    DateTime? now,
+  }) => _combine(pages, name: name, folder: folder, now: now);
+
+  /// Makes a copy of [document] with [signature] on one [page]. [place] is
+  /// measured in parts of the page's width and height.
+  Future<ScannedDocument> addSigned(
+    ScannedDocument document,
+    int page,
+    Signature signature,
+    Rect place, {
+    DateTime? now,
+  }) async {
+    const mark = ' (imzalı)';
+    final signed = await signPage(document.pagePaths[page], signature, place);
+    return _combine(
+      [
+        for (var i = 0; i < document.pagePaths.length; i++)
+          (document: document, page: i),
+      ],
+      name: document.name.endsWith(mark)
+          ? document.name
+          : '${document.name}$mark',
+      folder: document.folder,
+      now: now,
+      instead: (page: page, jpeg: signed),
+    );
+  }
+
+  Future<ScannedDocument> _combine(
+    List<PageRef> pages, {
+    required String name,
+    String? folder,
+    DateTime? now,
+    ({int page, Uint8List jpeg})? instead,
+  }) async {
+    final createdAt = now ?? DateTime.now();
+    final id = createdAt.microsecondsSinceEpoch.toString();
+    final pending = Directory(p.join(root.path, '$_pendingPrefix$id'));
+    await pending.create(recursive: true);
+    try {
+      final texts = <String, (List<String>?, List<List<PageLine>>?)>{};
+      for (final (:document, page: _) in pages) {
+        texts[document.pdfPath] ??= (
+          await savedText(document),
+          await savedLines(document),
+        );
+      }
+      final placed = <PdfPageSource>[];
+      for (final (index, (:document, :page)) in pages.indexed) {
+        final source = document.pagePaths[page];
+        final image = p.join(pending.path, _pageName('sayfa', index));
+        final layout = p.setExtension(image, '.pdf');
+        final from = await _layoutOf(document, page);
+        if (instead != null && instead.page == index) {
+          await File(image).writeAsBytes(instead.jpeg);
+          if (from != null) {
+            await File(layout)
+                .writeAsBytes(await onSamePaper(instead.jpeg, from));
+          }
+        } else {
+          await File(source).copy(image);
+          if (from != null) await File(from).copy(layout);
+        }
+        placed.add((image: image, layout: from == null ? null : layout));
+      }
+      await File(p.join(pending.path, pdfFileName))
+          .writeAsBytes(await buildPdf(placed));
+      await _writeMeta(pending, name, createdAt, false, folder);
+      final made = (await _read(pending))!;
+      // Where a page was not read yet, all are read later.
+      final words = [
+        for (final (:document, :page) in pages)
+          texts[document.pdfPath]!.$1?.elementAtOrNull(page),
+      ];
+      final lines = [
+        for (final (:document, :page) in pages)
+          texts[document.pdfPath]!.$2?.elementAtOrNull(page),
+      ];
+      if (!words.contains(null)) {
+        await saveText(
+          made,
+          words.nonNulls.toList(),
+          lines.contains(null) ? null : lines.nonNulls.toList(),
+        );
+      }
+      final saved = await pending.rename(p.join(root.path, id));
+      return (await _read(saved))!;
+    } catch (_) {
+      if (await pending.exists()) await pending.delete(recursive: true);
+      rethrow;
+    }
+  }
+
+  /// The PDF that says more about a page than its picture does, or null.
+  Future<String?> _layoutOf(ScannedDocument document, int page) async {
+    final image = document.pagePaths[page];
+    final own = p.setExtension(image, '.pdf');
+    if (await File(own).exists()) return own;
+    final single = document.pagePaths.length == 1;
+    return single && await hasLayout(document.pdfPath, image)
+        ? document.pdfPath
+        : null;
+  }
+
+  /// The pages of [document] and what its PDF needs besides the pictures.
+  Future<List<PdfPageSource>> pdfPages(ScannedDocument document) async => [
+    for (final (index, image) in document.pagePaths.indexed)
+      (image: image, layout: await _layoutOf(document, index)),
+  ];
+
+  /// Keeps only the pages of [document] named in [order], in that order. The
+  /// corrected version and the original scan change together.
+  Future<ScannedDocument> arrange(
+    ScannedDocument document,
+    List<int> order,
+  ) async {
+    final id = p.basename(document.directory.path);
+    final pending = Directory(p.join(root.path, '$_pendingPrefix$id'));
+    if (await pending.exists()) await pending.delete(recursive: true);
+    await pending.create(recursive: true);
+    try {
+      final count = document.pagePaths.length;
+      for (final original in [true, if (document.hasFixed) false]) {
+        final version = (await _read(document.directory, original: original))!;
+        // Of a card, the original has two pages and the other version one.
+        final pages = version.pagePaths.length == count
+            ? order
+            : [for (var i = 0; i < version.pagePaths.length; i++) i];
+        final target = version.pdfPathIn(pending);
+        final placed = <PdfPageSource>[];
+        for (final (index, page) in pages.indexed) {
+          final image = p.join(
+            pending.path,
+            _pageName(original ? 'sayfa' : 'duzgun', index),
+          );
+          await File(version.pagePaths[page]).copy(image);
+          final from = await _layoutOf(version, page);
+          final layout = from == null ? null : p.setExtension(image, '.pdf');
+          if (from != null) await File(from).copy(layout!);
+          placed.add((image: image, layout: layout));
+        }
+        await File(target).writeAsBytes(await buildPdf(placed));
+        final words = await savedText(version);
+        if (words == null || words.length != version.pagePaths.length) continue;
+        final lines = await savedLines(version);
+        await saveText(version.movedTo(pending), [
+          for (final page in pages) words[page],
+        ], lines == null ? null : [for (final page in pages) lines[page]]);
+      }
+      await _writeMeta(
+        pending,
+        document.name,
+        document.createdAt,
+        document.showsOriginal,
+        document.folder,
+      );
+      final old = Directory(p.join(root.path, '$_replacedPrefix$id'));
+      if (await old.exists()) await old.delete(recursive: true);
+      await Directory(document.directory.path).rename(old.path);
+      try {
+        await pending.rename(document.directory.path);
+      } catch (_) {
+        await old.rename(document.directory.path);
+        rethrow;
+      }
+      await old.delete(recursive: true);
+      return (await _read(document.directory))!;
+    } catch (_) {
+      if (await pending.exists()) await pending.delete(recursive: true);
+      rethrow;
+    }
+  }
+
+  /// How many pixels the picture of a page has, or null when it is unreadable.
+  Future<Size?> pageSize(String path) async {
+    try {
+      final buffer = await ImmutableBuffer.fromFilePath(path);
+      final picture = await ImageDescriptor.encoded(buffer);
+      final size = Size(picture.width.toDouble(), picture.height.toDouble());
+      picture.dispose();
+      buffer.dispose();
+      return size;
+    } catch (error) {
+      debugPrint('Unreadable page $path: $error');
+      return null;
+    }
+  }
+
+  File get _signatureFile => File(p.join(root.path, 'imza.json'));
+
+  /// The signature the user drew last. It stays on this phone and does not go
+  /// into backups.
+  Future<Signature?> signature() async {
+    try {
+      return Signature.fromJson(
+        jsonDecode(await _signatureFile.readAsString()) as Map<String, Object?>,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveSignature(Signature signature) =>
+      _replace(_signatureFile, jsonEncode(signature.toJson()));
 
   Future<ScannedDocument> showOriginal(
     ScannedDocument document,
@@ -314,7 +557,8 @@ class DocumentStore {
     await temp.rename(target);
   }
 
-  Future<ScannedDocument?> _read(Directory dir) async {
+  /// With [original], one version whatever the user has chosen.
+  Future<ScannedDocument?> _read(Directory dir, {bool? original}) async {
     if (!await File(p.join(dir.path, pdfFileName)).exists()) return null;
 
     // A scan with unreadable details is still shown, so it is never lost.
@@ -338,11 +582,15 @@ class DocumentStore {
       // Keep the values derived from the folder.
     }
 
+    if (original != null) showsOriginal = original;
     final hasFixed = await File(p.join(dir.path, fixedPdfFileName)).exists();
     final prefix = hasFixed && !showsOriginal ? 'duzgun_' : 'sayfa_';
     final pages = [
       await for (final file in dir.list())
-        if (file is File && p.basename(file.path).startsWith(prefix)) file.path,
+        if (file is File &&
+            p.basename(file.path).startsWith(prefix) &&
+            p.extension(file.path) == '.jpg')
+          file.path,
     ]..sort();
     return ScannedDocument(
       directory: dir,

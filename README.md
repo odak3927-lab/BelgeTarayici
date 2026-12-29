@@ -11,6 +11,10 @@ Android telefonlar için sade bir belge tarayıcı.
 - Taramadaki yazıyı Word belgesi olarak da verir.
 - Taramaları listeler, yeniden adlandırır, klasörlere ayırır, siler ve paylaşır.
 - Belgelerin adında ve içindeki yazıda arar, bulduğu sayfayı açar.
+- Açık belgenin içinde arar, bulduğu yerleri sayfada işaretler.
+- Belgeleri tek belgede birleştirir, sayfaların sırasını değiştirir, sayfa siler.
+- Belgeye parmakla çizilen imzayı koyar.
+- PDF'i şifreleyerek paylaşır (AES-256).
 - Bütün belgeleri tek dosyaya yedekler ve o dosyadan geri yükler.
 - Üyelik ve sunucu yoktur. Taramalar telefonda kalır.
 

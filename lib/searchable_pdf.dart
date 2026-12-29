@@ -4,40 +4,35 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import 'card_fixer.dart';
-import 'document_store.dart';
 import 'page_lines.dart';
+import 'pdf_password.dart';
 
-/// The PDF of [document] with the read [lines] of every page laid invisibly
-/// over the picture, so that it can be searched and its text selected.
-Future<Uint8List> makeSearchable(
-  ScannedDocument document,
-  List<List<PageLine>> lines,
-) async {
-  final font = await rootBundle.load('assets/font/bos.ttf');
-  return buildSearchable(document.pdfPath, document.pagePaths, lines, font);
-}
-
-/// [font] has a shape without area for every character.
-Future<Uint8List> buildSearchable(
-  String pdfPath,
-  List<String> pagePaths,
-  List<List<PageLine>> lines,
-  ByteData font,
-) => Isolate.run(() async {
-  // A page put together from several pictures, such as an identity card, holds
-  // them at their full density. They are kept that way.
-  final parts = pagePaths.length == 1
-      ? readPlacedPictures(await File(pdfPath).readAsBytes())
-      : null;
+/// A PDF of [pages].
+///
+/// The [lines] read on every page are laid invisibly over the picture, so that
+/// the PDF can be searched and its text selected. This needs a [font] that has
+/// a shape without area for every character. With a [password] the PDF opens
+/// only with that.
+Future<Uint8List> buildPdf(
+  List<PdfPageSource> pages, {
+  List<List<PageLine>> lines = const [],
+  ByteData? font,
+  String? password,
+}) => Isolate.run(() async {
   final pdf = pw.Document();
-  final letters = pw.Font.ttf(font);
-  for (final (index, path) in pagePaths.indexed) {
-    final page = pw.MemoryImage(await File(path).readAsBytes());
+  if (password != null) {
+    pdf.document.encryption = PdfPassword(pdf.document, password);
+  }
+  final letters = font == null ? null : pw.Font.ttf(font);
+  for (final (index, (:image, :layout)) in pages.indexed) {
+    final page = pw.MemoryImage(await File(image).readAsBytes());
+    final parts = layout == null
+        ? null
+        : readPlacedPictures(await File(layout).readAsBytes());
     final format =
         parts?.format ?? PdfPageFormat(page.width! / 2, page.height! / 2);
     pdf.addPage(
@@ -51,16 +46,17 @@ Future<Uint8List> buildSearchable(
               pw.Image(page, fit: pw.BoxFit.fill)
             else
               for (final part in parts.pictures) _placed(part, format),
-            pw.CustomPaint(
-              painter: (canvas, size) => _write(
-                canvas,
-                letters.getFont(context),
-                index < lines.length ? lines[index] : const [],
-                size.x / page.width!,
-                size.y / page.height!,
-                size.y,
+            if (letters != null && index < lines.length)
+              pw.CustomPaint(
+                painter: (canvas, size) => _write(
+                  canvas,
+                  letters.getFont(context),
+                  lines[index],
+                  size.x / page.width!,
+                  size.y / page.height!,
+                  size.y,
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -72,7 +68,9 @@ Future<Uint8List> buildSearchable(
 pw.Widget _placed(PlacedPicture part, PdfPageFormat format) {
   final image = pw.MemoryImage(part.jpeg);
   // Cards have round corners.
-  final radius = looksLikeCard(image.width!, image.height!)
+  final radius =
+      part.width < format.width - 1 &&
+          looksLikeCard(image.width!, image.height!)
       ? 3.18 * PdfPageFormat.mm
       : 0.0;
   return pw.Positioned(
@@ -156,6 +154,42 @@ double _widthOf(String word) => word.runes.fold(0.0, (sum, rune) {
   if ('mwMW—…'.contains(letter)) return sum + .85;
   return sum + (_capital.hasMatch(letter) ? .68 : .52);
 });
+
+/// A page as one picture. [layout] is a PDF of the same page that says how
+/// large it is on paper, or that holds the page in several denser pictures, such
+/// as the sides of an identity card.
+typedef PdfPageSource = ({String image, String? layout});
+
+/// Whether the only page of the PDF at [pdfPath] is more than the picture at
+/// [pagePath] at the usual scale.
+Future<bool> hasLayout(String pdfPath, String pagePath) =>
+    Isolate.run(() async {
+      final parts = readPlacedPictures(await File(pdfPath).readAsBytes());
+      if (parts == null) return false;
+      if (parts.pictures.length > 1) return true;
+      final page = pw.MemoryImage(await File(pagePath).readAsBytes());
+      bool same(double a, double b) => (a - b).abs() < 1;
+      return !same(parts.format.width, page.width! / 2) ||
+          !same(parts.format.height, page.height! / 2) ||
+          !same(parts.pictures.single.width, parts.format.width) ||
+          !same(parts.pictures.single.height, parts.format.height);
+    });
+
+/// A PDF of the picture [jpeg] on a page as large as that of the PDF at
+/// [pdfPath].
+Future<Uint8List> onSamePaper(Uint8List jpeg, String pdfPath) =>
+    Isolate.run(() async {
+      final parts = readPlacedPictures(await File(pdfPath).readAsBytes())!;
+      final pdf = pw.Document()
+        ..addPage(
+          pw.Page(
+            pageFormat: parts.format,
+            margin: pw.EdgeInsets.zero,
+            build: (_) => pw.Image(pw.MemoryImage(jpeg), fit: pw.BoxFit.fill),
+          ),
+        );
+      return pdf.save();
+    });
 
 /// A picture in a PDF and where it stands on the page, in points from the
 /// bottom left.

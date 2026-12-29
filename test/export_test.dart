@@ -52,14 +52,18 @@ void main() {
     ];
     final plain = p.join(folder.path, 'belge.pdf');
     await File(plain).writeAsBytes(await pdfFromPages(pages));
-    final pdf = await buildSearchable(plain, pages, [
-      [
-        const PageLine('Ağaç şöyle ışıldıyor', 80, 100, 500, 140),
-        // A character that the font does not have.
-        const PageLine('中 €', 80, 200, 500, 240),
+    final pdf = await buildPdf(
+      [for (final page in pages) (image: page, layout: null)],
+      lines: [
+        [
+          const PageLine('Ağaç şöyle ışıldıyor', 80, 100, 500, 140),
+          // A character that the font does not have.
+          const PageLine('中 €', 80, 200, 500, 240),
+        ],
+        [const PageLine('İkinci sayfa', 60, 60, 300, 90)],
       ],
-      [const PageLine('İkinci sayfa', 60, 60, 300, 90)],
-    ], font);
+      font: font,
+    );
     final text = latin1.decode(pdf);
     expect(
       RegExp(r'/MediaBox\[0 0 (\d+) (\d+)\]')
@@ -93,13 +97,12 @@ void main() {
     expect(front.bottom, greaterThan(before.pictures.last.bottom));
     expect(img.decodeJpg(front.jpeg)!.width, 1712);
 
-    final pdf = await buildSearchable(
-      path,
-      [page],
-      [
+    final pdf = await buildPdf(
+      [(image: page, layout: path)],
+      lines: [
         [const PageLine('Örnek kart', 1100, 1300, 1800, 1360)],
       ],
-      font,
+      font: font,
     );
     if (Platform.environment['OUT'] case final out?) {
       await File(p.join(out, 'kart1.pdf')).writeAsBytes(card.pdf);
@@ -112,6 +115,29 @@ void main() {
       expect(part.left, closeTo(before.pictures[i].left, .01));
       expect(part.bottom, closeTo(before.pictures[i].bottom, .01));
       expect(part.height, closeTo(before.pictures[i].height, .01));
+    }
+  });
+
+  test('a password locks the PDF', () async {
+    final page = await picture('1.jpg', 800, 1000);
+    final pdf = await buildPdf(
+      [(image: page, layout: null)],
+      lines: [
+        [const PageLine('Gizli sözleşme', 80, 100, 500, 140)],
+      ],
+      font: font,
+      password: 'şifre 123',
+    );
+    final text = latin1.decode(pdf);
+    expect(text, contains('/Encrypt'));
+    expect(text, contains('/AESV3'));
+    // The picture is not there for anyone to take.
+    final start = latin1.decode(
+      (await File(page).readAsBytes()).sublist(0, 40),
+    );
+    expect(text, isNot(contains(start)));
+    if (Platform.environment['OUT'] case final out?) {
+      await File(p.join(out, 'sifreli.pdf')).writeAsBytes(pdf);
     }
   });
 

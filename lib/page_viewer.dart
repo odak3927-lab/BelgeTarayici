@@ -10,12 +10,29 @@ import 'package:material_ui/material_ui.dart';
 /// list lets go as soon as there is a second finger or the page is enlarged;
 /// from then on it only moves when the enlarged part reaches its end.
 class PageViewer extends StatefulWidget {
-  const PageViewer({super.key, required this.pages, this.startPage = 0});
+  const PageViewer({
+    super.key,
+    required this.pages,
+    this.startPage = 0,
+    this.sizes = const [],
+    this.marks = const {},
+    this.target,
+  });
 
   final List<String> pages;
 
   /// The page at the top at first; the earlier ones are above it.
   final int startPage;
+
+  /// The size of every page's picture, where known. Lets a page take its room
+  /// before its picture is there.
+  final List<Size?> sizes;
+
+  /// Places to mark on the pages, in parts of a page's width and height.
+  final Map<int, List<Rect>> marks;
+
+  /// The place to show now. It is marked more strongly than the others.
+  final ({int page, Rect place})? target;
 
   @override
   State<PageViewer> createState() => _PageViewerState();
@@ -37,6 +54,35 @@ class _PageViewerState extends State<PageViewer>
   double _lastTop = 0;
   bool _enlarged = false;
   bool _wasEnlarged = false;
+
+  late int _start = widget.startPage;
+
+  @override
+  void didUpdateWidget(PageViewer old) {
+    super.didUpdateWidget(old);
+    final target = widget.target;
+    if (target == null || target == old.target) return;
+    _animation.stop();
+    _zoom.value = Matrix4.identity();
+    _start = target.page;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _show(target));
+  }
+
+  /// Moves the place to the upper half of the screen.
+  void _show(({int page, Rect place}) target) {
+    final size = widget.sizes.elementAtOrNull(target.page);
+    if (!mounted || size == null || !_scroll.hasClients) return;
+    final position = _scroll.position;
+    final width = context.size!.width - 24;
+    final height = width * size.height / size.width;
+    _scroll.jumpTo(
+      clampDouble(
+        12 + target.place.top * height - position.viewportDimension * .3,
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ),
+    );
+  }
 
   double get _scale => _zoom.value.getMaxScaleOnAxis();
   double get _top => _zoom.value.getTranslation().y;
@@ -120,12 +166,15 @@ class _PageViewerState extends State<PageViewer>
       label: 'Sayfa ${index + 1}',
       // Many sharp pages at once would need too much memory.
       sharp: _wasEnlarged && widget.pages.length == 1,
+      size: widget.sizes.elementAtOrNull(index),
+      marks: widget.marks[index] ?? const [],
+      strong: widget.target?.page == index ? widget.target!.place : null,
     ),
   );
 
   @override
   Widget build(BuildContext context) {
-    final start = widget.startPage;
+    final start = _start;
     final media = MediaQuery.of(context);
     return LayoutBuilder(
       builder: (context, area) => Listener(
@@ -187,11 +236,17 @@ class _PageImage extends StatelessWidget {
     required this.path,
     required this.label,
     required this.sharp,
+    required this.size,
+    required this.marks,
+    required this.strong,
   });
 
   final String path;
   final String label;
   final bool sharp;
+  final Size? size;
+  final List<Rect> marks;
+  final Rect? strong;
 
   ImageProvider _image(int width, int height) => ResizeImage(
     FileImage(File(path)),
@@ -199,6 +254,11 @@ class _PageImage extends StatelessWidget {
     height: height,
     policy: ResizeImagePolicy.fit,
   );
+
+  Widget _room(Widget child) => switch (size) {
+    final size? => AspectRatio(aspectRatio: size.aspectRatio, child: child),
+    null => SizedBox(height: 160, child: child),
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -210,15 +270,10 @@ class _PageImage extends StatelessWidget {
           width: double.infinity,
           fit: BoxFit.fitWidth,
           frameBuilder: (_, child, frame, _) => frame == null
-              ? const SizedBox(
-                  height: 160,
-                  child: Center(child: Text('Sayfa açılıyor…')),
-                )
+              ? _room(const Center(child: Text('Sayfa açılıyor…')))
               : child,
-          errorBuilder: (_, _, _) => const SizedBox(
-            height: 160,
-            child: Center(child: Text('Bu sayfa gösterilemiyor.')),
-          ),
+          errorBuilder: (_, _, _) =>
+              _room(const Center(child: Text('Bu sayfa gösterilemiyor.'))),
         ),
         if (sharp)
           Positioned.fill(
@@ -230,7 +285,43 @@ class _PageImage extends StatelessWidget {
               errorBuilder: (_, _, _) => const SizedBox.shrink(),
             ),
           ),
+        if (marks.isNotEmpty)
+          Positioned.fill(
+            child: CustomPaint(painter: _MarkPainter(marks, strong)),
+          ),
       ],
     );
   }
+}
+
+/// Colours the found places like a text marker.
+class _MarkPainter extends CustomPainter {
+  const _MarkPainter(this.marks, this.strong);
+
+  final List<Rect> marks;
+  final Rect? strong;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final mark in marks) {
+      final box = Rect.fromLTRB(
+        mark.left * size.width,
+        mark.top * size.height,
+        mark.right * size.width,
+        mark.bottom * size.height,
+      ).inflate(1.5);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(box, const Radius.circular(2)),
+        Paint()
+          ..blendMode = BlendMode.multiply
+          ..color = mark == strong
+              ? const Color(0xFFFFA726)
+              : const Color(0xFFFFF176),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_MarkPainter old) =>
+      old.marks != marks || old.strong != strong;
 }

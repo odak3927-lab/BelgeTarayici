@@ -9,6 +9,7 @@ import 'package:belge_tarayici/page_lines.dart';
 import 'package:belge_tarayici/page_viewer.dart';
 import 'package:belge_tarayici/scanner.dart';
 import 'package:belge_tarayici/share.dart';
+import 'package:belge_tarayici/signature.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -95,6 +96,66 @@ class FakeStore extends DocumentStore {
     if (fixFails) throw Exception('fix');
     return _change(document);
   }
+
+  final arranged = <List<int>>[];
+  final signings = <(int, Rect)>[];
+  Signature? drawn;
+
+  @override
+  Future<ScannedDocument> arrange(
+    ScannedDocument document,
+    List<int> order,
+  ) async {
+    arranged.add(order);
+    final changed = ScannedDocument(
+      directory: document.directory,
+      name: document.name,
+      createdAt: document.createdAt,
+      pagePaths: [for (final page in order) document.pagePaths[page]],
+    );
+    documents[documents.indexWhere(
+          (other) => other.directory.path == document.directory.path,
+        )] =
+        changed;
+    return changed;
+  }
+
+  @override
+  Future<ScannedDocument> combine(
+    List<PageRef> pages, {
+    required String name,
+    String? folder,
+    DateTime? now,
+  }) => add(
+    pdfPath: null,
+    pagePaths: [
+      for (final (:document, :page) in pages)
+        '${document.directory.path}${document.pagePaths[page]}',
+    ],
+    title: 'Birleşik',
+    folder: folder,
+  );
+
+  @override
+  Future<ScannedDocument> addSigned(
+    ScannedDocument document,
+    int page,
+    Signature signature,
+    Rect place, {
+    DateTime? now,
+  }) {
+    signings.add((page, place));
+    return add(pdfPath: null, pagePaths: document.pagePaths, title: 'İmzalı');
+  }
+
+  @override
+  Future<Size?> pageSize(String path) async => const Size(100, 140);
+
+  @override
+  Future<Signature?> signature() async => drawn;
+
+  @override
+  Future<void> saveSignature(Signature signature) async => drawn = signature;
 
   final cards = <List<String>>[];
 
@@ -497,7 +558,9 @@ void main() {
     expect(find.textContaining('sayfa · Kira'), findsOneWidget);
     await tester.longPress(find.text('Tarama 1'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Seçilenleri klasöre taşı'));
+    await tester.tap(find.byTooltip('Seçilenler menüsü'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Klasöre taşı'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(SimpleDialogOption, 'Kira'));
     await tester.pumpAndSettle();
@@ -779,5 +842,208 @@ void main() {
     await tester.tap(find.byTooltip('Word olarak paylaş'));
     await tester.pumpAndSettle();
     expect(sharing.shared.last, 'word Tarama 1');
+  });
+
+  testWidgets('merges documents in the order in which they were ticked', (
+    tester,
+  ) async {
+    for (final _ in [1, 2, 3]) {
+      await store.add(pdfPath: null, pagePaths: ['/a.jpg', '/b.jpg']);
+    }
+    await start(tester, twoPages);
+    await tester.longPress(find.text('Tarama 3'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Seçilenler menüsü'));
+    await tester.pumpAndSettle();
+    // One document alone cannot be merged.
+    await tester.tap(find.text('Tek belgede birleştir'));
+    await tester.pumpAndSettle();
+    expect(find.text('Birleştir'), findsNothing);
+    await tester.tapAt(const Offset(5, 500));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Seçilenler menüsü'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tek belgede birleştir'));
+    await tester.pumpAndSettle();
+    expect(find.text('Birleştir'), findsOneWidget);
+    expect(find.text('Tarama 3'), findsNWidgets(2));
+    await tester.tap(find.byTooltip('2. sayfayı çıkar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Kaydet'));
+    await tester.pumpAndSettle();
+    expect(store.documents, hasLength(4));
+    expect(store.documents.last.pagePaths, [
+      '/yok/2/a.jpg',
+      '/yok/0/a.jpg',
+      '/yok/0/b.jpg',
+    ]);
+    // The new document is open.
+    expect(find.byType(PageViewer), findsOneWidget);
+  });
+
+  testWidgets('changes the order of the pages and leaves some out', (
+    tester,
+  ) async {
+    await store.add(pdfPath: null, pagePaths: ['/a.jpg', '/b.jpg', '/c.jpg']);
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    await choose(tester, 'Sayfaları düzenle');
+    final save = find.widgetWithText(FilledButton, 'Kaydet');
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+
+    final handle = tester.getCenter(find.byIcon(Icons.drag_handle).first);
+    final finger = await tester.startGesture(handle);
+    await tester.pump(const Duration(milliseconds: 100));
+    for (var i = 0; i < 12; i++) {
+      await finger.moveBy(const Offset(0, 22));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await finger.up();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('1. sayfayı çıkar'));
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.text('1 sayfa silinsin mi?'), findsOneWidget);
+    await tester.tap(find.text('Vazgeç'));
+    await tester.pumpAndSettle();
+    expect(store.arranged, isEmpty);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sil ve kaydet'));
+    await tester.pumpAndSettle();
+    expect(store.arranged, [
+      [2, 0],
+    ]);
+    expect(store.documents.single.pagePaths, ['/c.jpg', '/a.jpg']);
+    expect(find.byType(PageViewer), findsOneWidget);
+  });
+
+  testWidgets('signs a copy of a document', (tester) async {
+    final folder = Directory.systemTemp.createTempSync('imza');
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final paths = [
+      for (final name in ['1', '2'])
+        (File('${folder.path}/$name.png')..writeAsBytesSync(
+              img.encodePng(img.Image(width: 500, height: 700)),
+            ))
+            .path,
+    ];
+    // Real files are read outside of the test's own time.
+    Future<void> showPage() async {
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+    }
+
+    await store.add(pdfPath: null, pagePaths: paths);
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    await choose(tester, 'İmzala');
+    expect(find.text('İmzanı çiz'), findsOneWidget);
+    await tester.tap(find.text('Kullan'));
+    await tester.pumpAndSettle();
+    expect(find.text('Önce imzanı çiz.'), findsOneWidget);
+    await tester.timedDrag(
+      find.byKey(const ValueKey('pad')),
+      const Offset(150, 40),
+      const Duration(milliseconds: 300),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Kullan'));
+    await tester.pumpAndSettle();
+    expect(store.drawn, isNotNull);
+    expect(find.text('Sayfa 2 / 2'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Önceki sayfa'));
+    await tester.pumpAndSettle();
+    await showPage();
+    await tester.drag(find.bySemanticsLabel('İmza'), const Offset(-60, -80));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.bySemanticsLabel('İmzanın boyu'),
+      const Offset(40, 0),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Kaydet'));
+    await tester.pumpAndSettle();
+    final (page, place) = store.signings.single;
+    expect(page, 0);
+    expect(place.center.dx, lessThan(.65));
+    expect(place.center.dy, lessThan(.75));
+    expect(place.width, greaterThan(.35));
+    expect(store.documents.map((d) => d.name), ['Tarama 1', 'İmzalı 2']);
+
+    // The next time the signature is there already.
+    await choose(tester, 'İmzala');
+    await showPage();
+    expect(find.text('İmzanı çiz'), findsNothing);
+    expect(find.bySemanticsLabel('İmza'), findsOneWidget);
+  });
+
+  testWidgets('shares a PDF with a password', (tester) async {
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tara'));
+    await tester.pumpAndSettle();
+    await choose(tester, 'Şifreli PDF paylaş');
+    await tester.enterText(find.byType(TextField), '12');
+    await tester.tap(find.text('Paylaş'));
+    await tester.pumpAndSettle();
+    expect(find.text('En az 4 karakter yaz.'), findsOneWidget);
+    expect(sharing.shared, isEmpty);
+    await tester.enterText(find.byType(TextField), 'gizli');
+    await tester.tap(find.text('Paylaş'));
+    await tester.pumpAndSettle();
+    expect(sharing.shared, ['pdf Tarama 1']);
+  });
+
+  testWidgets('searches inside an open document', (tester) async {
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tara'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Belgede ara'));
+    await tester.pumpAndSettle();
+    expect(find.text('Aradığın kelimeyi yaz.'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'yazi');
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2 · Sayfa 1'), findsOneWidget);
+    PageViewer viewer() => tester.widget(find.byType(PageViewer));
+    expect(viewer().marks.keys, [0, 1]);
+    await tester.tap(find.byTooltip('Sonraki'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2 · Sayfa 2'), findsOneWidget);
+    expect(viewer().target!.page, 1);
+    // The place is on the screen.
+    final page = tester.getRect(find.byKey(const ValueKey('/2.jpg')));
+    expect(page.top, inInclusiveRange(0, 400));
+    await tester.tap(find.byTooltip('Sonraki'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2 · Sayfa 1'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'fatura');
+    await tester.pumpAndSettle();
+    expect(find.text('Bu belgede bulunamadı.'), findsOneWidget);
+
+    // Back ends the search, not the document.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Tarama 1'), findsOneWidget);
+    expect(viewer().marks, isEmpty);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    // A search in all documents goes on in the one that is opened.
+    await tester.enterText(find.byType(TextField), '2.jpg');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 1 · Sayfa 2'), findsOneWidget);
   });
 }
