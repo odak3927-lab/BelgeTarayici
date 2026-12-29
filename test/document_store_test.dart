@@ -52,7 +52,7 @@ void main() {
   test('restores deleted documents and leaves the others alone', () async {
     final first = await add(DateTime(2026, 1, 1));
     final second = await add(DateTime(2026, 1, 2));
-    await store.saveText(first, 'eski yazı');
+    await store.saveText(first, ['eski yazı', '', 'son']);
     final folder = await store.prepareRestore();
     for (final document in [first, second]) {
       final copy = p.join(folder.path, p.basename(document.directory.path));
@@ -74,7 +74,31 @@ void main() {
       [for (final d in documents) d.name],
       ['Yeni ad', 'Tarama 01.01.2026 00.00'],
     );
-    expect(await store.savedText(documents.last), 'eski yazı');
+    expect(await store.savedText(documents.last), ['eski yazı', '', 'son']);
+  });
+
+  test('moves documents between folders', () async {
+    final plain = await add(DateTime(2026));
+    expect(plain.folder, isNull);
+    await store.moveTo(plain, 'Kira');
+    await store.rename((await store.list()).single, 'Ocak');
+    final moved = (await store.list()).single;
+    expect((moved.name, moved.folder), ('Ocak', 'Kira'));
+    expect((await store.showOriginal(moved, true)).folder, 'Kira');
+    await store.moveTo(moved, null);
+    expect((await store.list()).single.folder, isNull);
+  });
+
+  test('searches the text that an older version has read', () async {
+    final document = await add(DateTime(2026));
+    expect(await store.searchText(document), isNull);
+    String file(String name) => p.join(document.directory.path, name);
+    await File(file('belge.metin9.txt')).writeAsString('dokuz');
+    await File(file('belge.metin11.txt')).writeAsString('on bir');
+    expect(await store.savedText(document), isNull);
+    expect(await store.searchText(document), ['on bir']);
+    await store.saveText(document, ['yeni', 'iki']);
+    expect(await store.searchText(document), ['yeni', 'iki']);
   });
 
   test('remembers the last backup', () async {
@@ -141,8 +165,8 @@ void main() {
     );
     final fixed = await store.addFixed(await add(DateTime(2026)));
     expect(await store.savedText(fixed), isNull);
-    await store.saveText(fixed, 'düz');
-    expect(await store.savedText(fixed), 'düz');
+    await store.saveText(fixed, ['düz']);
+    expect(await store.savedText(fixed), ['düz']);
     final original = await store.showOriginal(fixed, true);
     expect(await store.savedText(original), isNull);
   });

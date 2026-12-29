@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -6,14 +7,19 @@ import 'backup.dart';
 import 'card_page.dart';
 import 'document_page.dart';
 import 'document_store.dart';
+import 'folder_dialogs.dart';
+import 'name_dialog.dart';
 import 'ocr.dart';
 import 'scanner.dart';
 import 'share.dart';
 import 'text_page.dart';
+import 'text_search.dart';
 
 enum _Safety { save, restore }
 
-enum _Action { text, share, rename, delete }
+enum _Action { text, share, move, rename, delete }
+
+enum _FolderAction { rename, dissolve }
 
 /// The large buttons at the top of the home screen.
 enum _Tool {
@@ -54,12 +60,32 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   List<ScannedDocument>? _documents;
-  String _query = '';
+  final _search = TextEditingController();
   bool _scanning = false;
 
   /// What the user is waiting for, shown above the list.
   String? _progress;
   DateTime? _lastBackup;
+
+  /// The folder that is open, or null for all documents.
+  String? _folder;
+
+  /// Folders without documents. They last until the app is closed.
+  final _emptyFolders = <String>{};
+
+  /// The pages' text of every document, by its directory.
+  final _texts = <String, List<String>>{};
+
+  /// Documents whose text could not be read; not tried again for now.
+  final _unreadable = <String>{};
+
+  /// The pages read so far of the document that is being read for the search.
+  var _partial = (path: '', pages: <String>[]);
+  bool _reading = false;
+
+  /// Whether another page of the app covers this one.
+  bool _covered = false;
+  late final AppLifecycleListener _lifecycle;
 
   /// Folders of the documents ticked for deleting; null when not choosing.
   Set<String>? _chosen;
@@ -67,7 +93,15 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _readForSearch);
     _guard(_reload, 'Taramalar okunamadı.');
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    _search.dispose();
+    super.dispose();
   }
 
   Future<void> _reload() async {
@@ -77,7 +111,76 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _documents = documents;
       _lastBackup = lastBackup;
+      final folders = {for (final document in documents) document.folder};
+      _emptyFolders.removeAll(folders);
+      // The open folder stays when its last document has left it.
+      if (_folder case final open? when !folders.contains(open)) {
+        _emptyFolders.add(open);
+      }
     });
+    for (final document in documents) {
+      final path = document.directory.path;
+      if (_texts.containsKey(path)) continue;
+      final text = await widget.store.searchText(document);
+      if (text != null) _texts[path] = text;
+    }
+    if (!mounted) return;
+    setState(() {});
+    unawaited(_readForSearch());
+  }
+
+  /// Documents that a search cannot look into yet.
+  List<ScannedDocument> get _unread => [
+    for (final document in _documents ?? const <ScannedDocument>[])
+      if (!_texts.containsKey(document.directory.path) &&
+          !_unreadable.contains(document.directory.path))
+        document,
+  ];
+
+  /// Reads the text of documents that have none yet, page by page, while the
+  /// user does nothing that needs the phone's power. Goes on where it stopped.
+  Future<void> _readForSearch() async {
+    if (_reading) return;
+    _reading = true;
+    try {
+      while (true) {
+        final document = _unread.firstOrNull;
+        if (document == null) return;
+        final path = document.directory.path;
+        try {
+          if (_partial.path != document.pdfPath) {
+            _partial = (path: document.pdfPath, pages: []);
+          }
+          final pages = _partial.pages;
+          while (pages.length < document.pagePaths.length) {
+            final state = WidgetsBinding.instance.lifecycleState;
+            if (!mounted ||
+                _scanning ||
+                _covered ||
+                (state != null && state != AppLifecycleState.resumed)) {
+              return;
+            }
+            final page = await widget.readPage(
+              document.pagePaths[pages.length],
+            );
+            // It is worth another try after the next start.
+            if (page.problem != null) _unreadable.add(path);
+            pages.add(page.text);
+          }
+          if (!_unreadable.contains(path)) {
+            await widget.store.saveText(document, pages);
+          }
+          _texts[path] = pages;
+        } catch (error) {
+          debugPrint('Reading for the search failed: $error');
+          _unreadable.add(path);
+        }
+        if (!mounted) return;
+        setState(() {});
+      }
+    } finally {
+      _reading = false;
+    }
   }
 
   /// Runs [action] and tells the user when it fails.
@@ -172,6 +275,7 @@ class _HomePageState extends State<HomePage> {
           pdfPath: result.pdfPath,
           pagePaths: result.pagePaths,
           title: card ? 'Kimlik' : 'Tarama',
+          folder: _folder,
         );
         if (result.pdfPath == null) deleteCopies(result.pagePaths);
         if (mounted) setState(() => _progress = 'Sayfalar düzenleniyor…');
@@ -205,6 +309,7 @@ class _HomePageState extends State<HomePage> {
           _scanning = false;
           _progress = null;
         });
+        unawaited(_readForSearch());
       }
     }
   }
@@ -246,6 +351,7 @@ class _HomePageState extends State<HomePage> {
       _scanning = false;
       _progress = null;
     });
+    unawaited(_readForSearch());
   }
 
   Future<void> _backUp() async {
@@ -309,38 +415,113 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _open(ScannedDocument document) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => DocumentPage(
-          document: document,
-          store: widget.store,
-          sharing: widget.sharing,
-          readPage: widget.readPage,
-        ),
-      ),
-    );
-    // The user may have switched between the corrected and original pages.
+  Future<void> _open(ScannedDocument document, {int startPage = 0}) => _show(
+    document,
+    DocumentPage(
+      document: document,
+      store: widget.store,
+      sharing: widget.sharing,
+      readPage: widget.readPage,
+      startPage: startPage,
+    ),
+  );
+
+  Future<void> _openText(ScannedDocument document) => _show(
+    document,
+    TextPage(
+      document: document,
+      store: widget.store,
+      sharing: widget.sharing,
+      readPage: widget.readPage,
+    ),
+  );
+
+  Future<void> _show(ScannedDocument document, Widget page) async {
+    _covered = true;
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => page));
+    _covered = false;
+    // The user may have changed the pages, or had the text read.
+    _texts.remove(document.directory.path);
     await _guard(_reload, 'Taramalar okunamadı.');
   }
 
-  void _openText(ScannedDocument document) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => TextPage(
-          document: document,
-          store: widget.store,
-          sharing: widget.sharing,
-          readPage: widget.readPage,
-        ),
-      ),
+  /// The names of all folders in the order of the alphabet.
+  List<String> get _folders {
+    final names = {..._emptyFolders};
+    for (final document in _documents ?? const <ScannedDocument>[]) {
+      if (document.folder case final folder?) names.add(folder);
+    }
+    return names.toList()..sort((a, b) => searchKey(a).compareTo(searchKey(b)));
+  }
+
+  Future<void> _move(List<ScannedDocument> documents) async {
+    final folder = await askForFolder(
+      context,
+      folders: _folders,
+      offerNone: documents.any((document) => document.folder != null),
     );
+    if (folder == null) return;
+    if (mounted) setState(() => _chosen = null);
+    await _moveAll(documents, folder.isEmpty ? null : folder);
+  }
+
+  Future<void> _moveAll(List<ScannedDocument> documents, String? folder) =>
+      _guard(() async {
+        try {
+          for (final document in documents) {
+            await widget.store.moveTo(document, folder);
+          }
+        } finally {
+          await _reload();
+        }
+      }, 'Belgeler taşınamadı.');
+
+  Future<void> _addFolder() async {
+    final name = await askForFolderName(context, folders: _folders);
+    if (name == null || !mounted) return;
+    setState(() {
+      if (!_folders.contains(name)) _emptyFolders.add(name);
+      _folder = name;
+    });
+  }
+
+  Future<void> _changeFolder(_FolderAction action) async {
+    final old = _folder!;
+    final inside = [
+      for (final document in _documents!)
+        if (document.folder == old) document,
+    ];
+    String? name;
+    if (action == _FolderAction.rename) {
+      name = await askForFolderName(
+        context,
+        folders: [..._folders]..remove(old),
+        initialName: old,
+      );
+      if (name == null || name == old) return;
+    } else if (inside.isNotEmpty &&
+        !await _ask(
+          'Klasör kaldırılsın mı?',
+          'İçindeki ${inside.length} belge silinmez, "Tümü" listesinde kalır.',
+          'Kaldır',
+        )) {
+      return;
+    }
+    await _moveAll(inside, name);
+    if (!mounted) return;
+    setState(() {
+      _emptyFolders.remove(old);
+      if (name != null && !_folders.contains(name)) _emptyFolders.add(name);
+      _folder = name;
+    });
   }
 
   Future<void> _rename(ScannedDocument document) async {
     final name = await showDialog<String>(
       context: context,
-      builder: (_) => _RenameDialog(initialName: document.name),
+      builder: (_) =>
+          NameDialog(title: 'Yeniden adlandır', initialName: document.name),
     );
     if (name == null || name.trim().isEmpty) return;
     await _guard(() async {
@@ -391,6 +572,8 @@ class _HomePageState extends State<HomePage> {
         _openText(document);
       case _Action.share:
         _share([document]);
+      case _Action.move:
+        _move([document]);
       case _Action.rename:
         _rename(document);
       case _Action.delete:
@@ -402,10 +585,20 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     final choosing = _chosen != null;
     return PopScope(
-      // The back button ends choosing before it closes the app.
-      canPop: !choosing,
+      // The back button ends choosing, then the search, then leaves the
+      // folder, before it closes the app.
+      canPop: !choosing && _search.text.isEmpty && _folder == null,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped) setState(() => _chosen = null);
+        if (popped) return;
+        setState(() {
+          if (_chosen != null) {
+            _chosen = null;
+          } else if (_search.text.isNotEmpty) {
+            _search.clear();
+          } else {
+            _folder = null;
+          }
+        });
       },
       child: _screen(choosing),
     );
@@ -422,9 +615,7 @@ class _HomePageState extends State<HomePage> {
         tooltip: 'Vazgeç',
         icon: const Icon(Icons.close),
       ),
-      title: Text(
-        chosen.isEmpty ? 'Belge seç' : '${chosen.length} belge seçildi',
-      ),
+      title: Text(chosen.isEmpty ? 'Belge seç' : '${chosen.length} seçildi'),
       actions: [
         IconButton(
           onPressed: () {
@@ -435,6 +626,11 @@ class _HomePageState extends State<HomePage> {
           },
           tooltip: 'Tümünü seç',
           icon: const Icon(Icons.select_all),
+        ),
+        IconButton(
+          onPressed: chosen.isEmpty ? null : () => _move(chosen),
+          tooltip: 'Seçilenleri klasöre taşı',
+          icon: const Icon(Icons.drive_file_move_outlined),
         ),
         IconButton(
           onPressed: chosen.isEmpty ? null : () => _share(chosen),
@@ -532,12 +728,21 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  /// The documents that the search leaves over.
+  List<String> get _words => searchWords(_search.text);
+
+  /// The documents in the open folder. A search looks into all folders.
   List<ScannedDocument> get _matches {
-    final key = searchKey(_query.trim());
+    final words = _words;
     return [
       for (final document in _documents ?? const <ScannedDocument>[])
-        if (searchKey(document.name).contains(key)) document,
+        if (words.isEmpty
+            ? _folder == null || document.folder == _folder
+            : hasWords(
+                words,
+                document.name,
+                _texts[document.directory.path] ?? const [],
+              ))
+          document,
     ];
   }
 
@@ -552,7 +757,7 @@ class _HomePageState extends State<HomePage> {
         text: 'Henüz belge yok.\nBaşlamak için Tara düğmesine dokun.',
       );
     }
-    final matches = _matches;
+    final found = _matches;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -562,10 +767,28 @@ class _HomePageState extends State<HomePage> {
             children: [
               Expanded(
                 child: Text(
-                  'Son belgeler',
+                  _folder ?? 'Son belgeler',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
+              if (_folder != null && _chosen == null)
+                PopupMenuButton<_FolderAction>(
+                  tooltip: 'Klasör menüsü',
+                  icon: const Icon(Icons.edit_outlined),
+                  onSelected: _changeFolder,
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: _FolderAction.rename,
+                      child: Text('Klasörü yeniden adlandır'),
+                    ),
+                    PopupMenuItem(
+                      value: _FolderAction.dissolve,
+                      child: Text('Klasörü kaldır'),
+                    ),
+                  ],
+                ),
               if (_chosen == null)
                 TextButton.icon(
                   onPressed: () => setState(() => _chosen = {}),
@@ -578,27 +801,59 @@ class _HomePageState extends State<HomePage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: TextField(
-            onChanged: (value) => setState(() => _query = value),
+            controller: _search,
+            onChanged: (_) => setState(() {}),
             textInputAction: TextInputAction.search,
-            decoration: const InputDecoration(
-              hintText: 'Belgelerde ara',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder(),
+            decoration: InputDecoration(
+              hintText: 'Belgelerin içinde ara',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _search.text.isEmpty
+                  ? null
+                  : IconButton(
+                      onPressed: () => setState(_search.clear),
+                      icon: const Icon(Icons.close),
+                      tooltip: 'Aramayı temizle',
+                    ),
+              border: const OutlineInputBorder(),
               isDense: true,
             ),
           ),
         ),
+        if (_words.isEmpty)
+          _FolderBar(
+            folders: _folders,
+            open: _folder,
+            onOpen: (folder) => setState(() => _folder = folder),
+            onAdd: _addFolder,
+          )
+        else if (_unread.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              '${_unread.length} belgenin yazısı henüz okunmadı, '
+              'okundukça sonuçlara eklenir.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
         Expanded(
-          child: matches.isEmpty
-              ? const _Message(
-                  icon: Icons.search_off,
-                  text: 'Bu adla belge bulunamadı.',
-                )
+          child: found.isEmpty
+              ? _words.isEmpty
+                    ? const _Message(
+                        icon: Icons.folder_open_outlined,
+                        text:
+                            'Bu klasör boş.\nBurada taradıkların buraya '
+                            'kaydedilir. Eski belgeleri "Klasöre taşı" ile '
+                            'ekleyebilirsin.',
+                      )
+                    : const _Message(
+                        icon: Icons.search_off,
+                        text: 'Belgelerin adında ve içinde bulunamadı.',
+                      )
               : ListView.builder(
                   // Room for the scan button under the last row.
                   padding: const EdgeInsets.only(bottom: 96),
-                  itemCount: matches.length,
-                  itemBuilder: (_, index) => _tile(matches[index]),
+                  itemCount: found.length,
+                  itemBuilder: (_, index) => _tile(found[index]),
                 ),
         ),
       ],
@@ -607,17 +862,38 @@ class _HomePageState extends State<HomePage> {
 
   Widget _tile(ScannedDocument document) {
     final chosen = _chosen;
+    final words = _words;
+    final text = _texts[document.directory.path] ?? const [];
+    final hit = words.isEmpty ? null : findInText(words, text);
+    // Only when the text was kept page by page.
+    final page = text.length == document.pagePaths.length ? hit?.page : null;
+    final folder = _folder == null || words.isNotEmpty ? document.folder : null;
+    final details = [
+      formatDate(document.createdAt),
+      '${document.pagePaths.length} sayfa',
+      ?folder,
+    ].join(' · ');
     return ListTile(
       key: ValueKey(document.directory.path),
       contentPadding: const EdgeInsets.only(left: 16, right: 4),
       leading: _Thumbnail(path: document.pagePaths.firstOrNull),
       title: Text(document.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-      subtitle: Text(
-        '${formatDate(document.createdAt)} · '
-        '${document.pagePaths.length} sayfa',
-      ),
+      subtitle: hit == null
+          ? Text(details)
+          : Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(text: '$details\n'),
+                  if (page != null && document.pagePaths.length > 1)
+                    TextSpan(text: 'Sayfa ${page + 1}: '),
+                  ..._marked(hit, Theme.of(context).colorScheme.primary),
+                ],
+              ),
+            ),
       selected: chosen?.contains(document.directory.path) ?? false,
-      onTap: () => chosen == null ? _open(document) : _choose(document),
+      onTap: () => chosen == null
+          ? _open(document, startPage: page ?? 0)
+          : _choose(document),
       onLongPress: () => _choose(document),
       trailing: chosen != null
           ? Checkbox(
@@ -629,6 +905,7 @@ class _HomePageState extends State<HomePage> {
               itemBuilder: (_) => const [
                 PopupMenuItem(value: _Action.text, child: Text('Metne çevir')),
                 PopupMenuItem(value: _Action.share, child: Text('Paylaş')),
+                PopupMenuItem(value: _Action.move, child: Text('Klasöre taşı')),
                 PopupMenuItem(
                   value: _Action.rename,
                   child: Text('Yeniden adlandır'),
@@ -638,6 +915,58 @@ class _HomePageState extends State<HomePage> {
             ),
     );
   }
+}
+
+/// The snippet with the found words standing out.
+List<TextSpan> _marked(TextHit hit, Color color) {
+  final style = TextStyle(color: color, fontWeight: FontWeight.bold);
+  final spans = <TextSpan>[];
+  var at = 0;
+  for (final (:start, :end) in hit.marks) {
+    spans
+      ..add(TextSpan(text: hit.snippet.substring(at, start)))
+      ..add(TextSpan(text: hit.snippet.substring(start, end), style: style));
+    at = end;
+  }
+  return [...spans, TextSpan(text: hit.snippet.substring(at))];
+}
+
+/// The folders in a row, with all documents first.
+class _FolderBar extends StatelessWidget {
+  const _FolderBar({
+    required this.folders,
+    required this.open,
+    required this.onOpen,
+    required this.onAdd,
+  });
+
+  final List<String> folders;
+  final String? open;
+  final ValueChanged<String?> onOpen;
+  final VoidCallback onAdd;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    child: Row(
+      spacing: 8,
+      children: [
+        for (final folder in [null, ...folders])
+          ChoiceChip(
+            label: Text(folder ?? 'Tümü'),
+            selected: folder == open,
+            showCheckmark: false,
+            onSelected: (_) => onOpen(folder),
+          ),
+        ActionChip(
+          avatar: const Icon(Icons.create_new_folder_outlined),
+          label: const Text('Yeni klasör'),
+          onPressed: onAdd,
+        ),
+      ],
+    ),
+  );
 }
 
 class _ToolButton extends StatelessWidget {
@@ -742,53 +1071,6 @@ class _Message extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _RenameDialog extends StatefulWidget {
-  const _RenameDialog({required this.initialName});
-
-  final String initialName;
-
-  @override
-  State<_RenameDialog> createState() => _RenameDialogState();
-}
-
-class _RenameDialogState extends State<_RenameDialog> {
-  late final _controller = TextEditingController(text: widget.initialName)
-    ..selection = TextSelection(
-      baseOffset: 0,
-      extentOffset: widget.initialName.length,
-    );
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Yeniden adlandır'),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        maxLength: 80,
-        textCapitalization: TextCapitalization.sentences,
-        onSubmitted: (value) => Navigator.pop(context, value),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Vazgeç'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, _controller.text),
-          child: const Text('Kaydet'),
-        ),
-      ],
     );
   }
 }

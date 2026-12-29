@@ -14,12 +14,16 @@ class DocumentPage extends StatefulWidget {
     required this.store,
     required this.sharing,
     required this.readPage,
+    this.startPage = 0,
   });
 
   final ScannedDocument document;
   final DocumentStore store;
   final Sharing sharing;
   final ReadPageFunction readPage;
+
+  /// Where a search found something.
+  final int startPage;
 
   @override
   State<DocumentPage> createState() => _DocumentPageState();
@@ -104,7 +108,11 @@ class _DocumentPageState extends State<DocumentPage> {
       ),
       body: pages.isEmpty
           ? const Center(child: Text('Bu belgenin sayfaları bulunamadı.'))
-          : PageViewer(key: ValueKey(_document.showsOriginal), pages: pages),
+          : PageViewer(
+              key: ValueKey(_document.showsOriginal),
+              pages: pages,
+              startPage: widget.startPage.clamp(0, pages.length - 1),
+            ),
     );
   }
 }

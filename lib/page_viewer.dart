@@ -10,9 +10,12 @@ import 'package:material_ui/material_ui.dart';
 /// list lets go as soon as there is a second finger or the page is enlarged;
 /// from then on it only moves when the enlarged part reaches its end.
 class PageViewer extends StatefulWidget {
-  const PageViewer({super.key, required this.pages});
+  const PageViewer({super.key, required this.pages, this.startPage = 0});
 
   final List<String> pages;
+
+  /// The page at the top at first; the earlier ones are above it.
+  final int startPage;
 
   @override
   State<PageViewer> createState() => _PageViewerState();
@@ -107,8 +110,22 @@ class _PageViewerState extends State<PageViewer>
     );
   }
 
+  static const _startKey = ValueKey('start');
+
+  Widget _page(int index) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+    child: _PageImage(
+      key: ValueKey(widget.pages[index]),
+      path: widget.pages[index],
+      label: 'Sayfa ${index + 1}',
+      // Many sharp pages at once would need too much memory.
+      sharp: _wasEnlarged && widget.pages.length == 1,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
+    final start = widget.startPage;
     final media = MediaQuery.of(context);
     return LayoutBuilder(
       builder: (context, area) => Listener(
@@ -132,19 +149,24 @@ class _PageViewerState extends State<PageViewer>
               onInteractionStart: (_) => _lastTop = _top,
               onInteractionUpdate: (details) =>
                   _moveOn(details, area.maxHeight),
-              child: ListView.separated(
+              child: CustomScrollView(
                 controller: _scroll,
                 physics: _zooming ? const NeverScrollableScrollPhysics() : null,
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-                itemCount: widget.pages.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 12),
-                itemBuilder: (_, index) => _PageImage(
-                  key: ValueKey(widget.pages[index]),
-                  path: widget.pages[index],
-                  label: 'Sayfa ${index + 1}',
-                  // Many sharp pages at once would need too much memory.
-                  sharp: _wasEnlarged && widget.pages.length == 1,
-                ),
+                // Its start is where the list begins, however high the pages
+                // above it turn out to be.
+                center: _startKey,
+                slivers: [
+                  SliverList.builder(
+                    itemCount: start,
+                    itemBuilder: (_, index) => _page(start - 1 - index),
+                  ),
+                  SliverList.builder(
+                    key: _startKey,
+                    itemCount: widget.pages.length - start,
+                    itemBuilder: (_, index) => _page(start + index),
+                  ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 84)),
+                ],
               ),
             ),
           ),

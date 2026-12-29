@@ -8,7 +8,8 @@ Android telefonlar için sade bir belge tarayıcı.
 - Kimlik ve benzeri kartların iki yüzünü gerçek boyutunda tek A4 sayfaya yerleştirir.
 - Galerideki resimleri de belgeye çevirir.
 - Birden çok sayfayı tek PDF'te toplar.
-- Taramaları listeler, arar, yeniden adlandırır, siler ve paylaşır.
+- Taramaları listeler, yeniden adlandırır, klasörlere ayırır, siler ve paylaşır.
+- Belgelerin adında ve içindeki yazıda arar, bulduğu sayfayı açar.
 - Bütün belgeleri tek dosyaya yedekler ve o dosyadan geri yükler.
 - Üyelik ve sunucu yoktur. Taramalar telefonda kalır.
 

@@ -4,6 +4,7 @@ import 'package:belge_tarayici/backup.dart';
 import 'package:belge_tarayici/card_page.dart';
 import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/main.dart';
+import 'package:belge_tarayici/page_viewer.dart';
 import 'package:belge_tarayici/scanner.dart';
 import 'package:belge_tarayici/share.dart';
 import 'package:flutter/services.dart';
@@ -25,6 +26,7 @@ class FakeStore extends DocumentStore {
     required String? pdfPath,
     required List<String> pagePaths,
     String title = 'Tarama',
+    String? folder,
     DateTime? now,
   }) async {
     final document = ScannedDocument(
@@ -32,23 +34,33 @@ class FakeStore extends DocumentStore {
       name: '$title ${documents.length + 1}',
       createdAt: DateTime(2026, 12, 26),
       pagePaths: pagePaths,
+      folder: folder,
     );
     documents.add(document);
     return document;
   }
 
   bool fixFails = false;
-  final texts = <String, String>{};
+  final texts = <String, List<String>>{};
 
   @override
-  Future<String?> savedText(ScannedDocument document) async =>
+  Future<List<String>?> savedText(ScannedDocument document) async =>
       texts[document.pdfPath];
 
   @override
-  Future<void> saveText(ScannedDocument document, String text) async =>
-      texts[document.pdfPath] = text;
+  Future<List<String>?> searchText(ScannedDocument document) =>
+      savedText(document);
 
-  ScannedDocument _change(ScannedDocument old, {String? name, bool? original}) {
+  @override
+  Future<void> saveText(ScannedDocument document, List<String> pages) async =>
+      texts[document.pdfPath] = [...pages];
+
+  ScannedDocument _change(
+    ScannedDocument old, {
+    String? name,
+    bool? original,
+    String? Function()? folder,
+  }) {
     final changed = ScannedDocument(
       directory: old.directory,
       name: name ?? old.name,
@@ -56,6 +68,7 @@ class FakeStore extends DocumentStore {
       pagePaths: old.pagePaths,
       hasFixed: true,
       showsOriginal: original ?? old.showsOriginal,
+      folder: folder == null ? old.folder : folder(),
     );
     final index = documents.indexWhere(
       (other) => other.directory.path == old.directory.path,
@@ -86,6 +99,10 @@ class FakeStore extends DocumentStore {
   @override
   Future<void> rename(ScannedDocument document, String name) async =>
       _change(document, name: name);
+
+  @override
+  Future<void> moveTo(ScannedDocument document, String? folder) async =>
+      _change(document, folder: () => folder);
 
   DateTime? backedUp;
 
@@ -374,6 +391,114 @@ void main() {
     expect(readPages, hasLength(2));
   });
 
+  testWidgets('finds documents by the words inside them', (tester) async {
+    await store.add(pdfPath: null, pagePaths: ['/1.jpg', '/2.jpg']);
+    await store.add(pdfPath: null, pagePaths: ['/3.jpg'], title: 'Fatura');
+    store.texts[store.documents.first.pdfPath] = [
+      'Giriş',
+      'Bu sözleşme on iki ay için İstanbul’da yapıldı.',
+    ];
+    await start(tester, twoPages);
+    // Only the text that was missing is read.
+    expect(readPages, ['/3.jpg']);
+    expect(store.texts, hasLength(2));
+
+    await tester.enterText(find.byType(TextField), 'istanbul sozlesme');
+    await tester.pumpAndSettle();
+    expect(find.text('Tarama 1'), findsOneWidget);
+    expect(find.text('Fatura 2'), findsNothing);
+    expect(
+      find.textContaining('Sayfa 2: Bu sözleşme', findRichText: true),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<PageViewer>(find.byType(PageViewer)).startPage, 1);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'fatura yazı');
+    await tester.pumpAndSettle();
+    expect(find.text('Fatura 2'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'yok böyle');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('bulunamadı'), findsOneWidget);
+
+    // Back ends the search and then leaves the folder, not the app.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('yok böyle'), findsNothing);
+    expect(find.text('Yeni klasör'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'fatura');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Aramayı temizle'));
+    await tester.pumpAndSettle();
+    expect(find.text('Yeni klasör'), findsOneWidget);
+    await tester.tap(find.text('Yeni klasör'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'Boş');
+    await tester.tap(find.text('Kaydet'));
+    await tester.pumpAndSettle();
+    expect(find.text('Son belgeler'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Son belgeler'), findsOneWidget);
+  });
+
+  testWidgets('sorts documents into folders', (tester) async {
+    await store.add(pdfPath: null, pagePaths: ['/1.jpg']);
+    await store.add(pdfPath: null, pagePaths: ['/2.jpg']);
+    await start(tester, twoPages);
+
+    await tester.tap(find.text('Yeni klasör'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, ' Kira ');
+    await tester.tap(find.text('Kaydet'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Bu klasör boş'), findsOneWidget);
+    // What is scanned here belongs here.
+    await tester.tap(find.text('Tara'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(store.documents.last.folder, 'Kira');
+    expect(find.text('Tarama 3'), findsOneWidget);
+    expect(find.text('Tarama 1'), findsNothing);
+
+    await tester.tap(find.text('Tümü'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('sayfa · Kira'), findsOneWidget);
+    await tester.longPress(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Seçilenleri klasöre taşı'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SimpleDialogOption, 'Kira'));
+    await tester.pumpAndSettle();
+    expect([for (final d in store.documents) d.folder], ['Kira', null, 'Kira']);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Kira'));
+    await tester.pumpAndSettle();
+    Future<void> change(String action) async {
+      await tester.tap(find.byTooltip('Klasör menüsü'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+    }
+
+    await change('Klasörü yeniden adlandır');
+    await tester.enterText(find.byType(TextField).last, 'Ev');
+    await tester.tap(find.text('Kaydet'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ChoiceChip, 'Kira'), findsNothing);
+    expect([for (final d in store.documents) d.folder], ['Ev', null, 'Ev']);
+
+    await change('Klasörü kaldır');
+    await tester.tap(find.text('Kaldır'));
+    await tester.pumpAndSettle();
+    expect([for (final d in store.documents) d.folder], [null, null, null]);
+    expect(find.byType(ListTile), findsNWidgets(3));
+  });
+
   testWidgets('says when the Turkish correction did not run', (tester) async {
     problem = 'motor yok';
     await start(tester, twoPages);
@@ -522,7 +647,10 @@ void main() {
 
     await tester.enterText(find.byType(TextField), 'fatura');
     await tester.pumpAndSettle();
-    expect(find.text('Bu adla belge bulunamadı.'), findsOneWidget);
+    expect(
+      find.text('Belgelerin adında ve içinde bulunamadı.'),
+      findsOneWidget,
+    );
     await tester.enterText(find.byType(TextField), 'iş');
     await tester.pumpAndSettle();
 
@@ -553,12 +681,12 @@ void main() {
     await tester.tap(find.byType(Checkbox).at(0));
     await tester.tap(find.text('üç'));
     await tester.pumpAndSettle();
-    expect(find.text('2 belge seçildi'), findsOneWidget);
+    expect(find.text('2 seçildi'), findsOneWidget);
     await tester.tap(find.byTooltip('Seçilenleri paylaş'));
     await tester.pumpAndSettle();
     expect(sharing.shared, ['pdf bir, üç']);
     // Still chosen, for example to delete them after sending.
-    expect(find.text('2 belge seçildi'), findsOneWidget);
+    expect(find.text('2 seçildi'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Seçilenleri sil'));
     await tester.pumpAndSettle();
@@ -575,7 +703,7 @@ void main() {
     // The back button only ends choosing.
     await tester.longPress(find.text('iki'));
     await tester.pumpAndSettle();
-    expect(find.text('1 belge seçildi'), findsOneWidget);
+    expect(find.text('1 seçildi'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Belgelerim'), findsOneWidget);

@@ -21,7 +21,16 @@ Future<TurkishWords>? _known;
 /// Google's recogniser finds the lines, also in difficult layouts, but often
 /// misreads faded Turkish letters. Tesseract, which knows Turkish words, then
 /// reads every line again and corrects it. Both run on the phone.
-Future<PageText> readPageOnPhone(String imagePath) async {
+Future<PageText> readPageOnPhone(String imagePath) {
+  // One page at a time: they share the readers, and those the memory.
+  final page = _last.then((_) => _readAlone(imagePath));
+  _last = page.then<void>((_) {}, onError: (_) {});
+  return page;
+}
+
+Future<void> _last = Future.value();
+
+Future<PageText> _readAlone(String imagePath) async {
   // Tesseract gets ready while Google's recogniser is at work.
   unawaited(_tell('open', {'image': imagePath}));
   try {

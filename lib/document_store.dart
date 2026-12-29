@@ -17,6 +17,7 @@ class ScannedDocument {
     required this.pagePaths,
     this.hasFixed = false,
     this.showsOriginal = false,
+    this.folder,
   });
 
   final Directory directory;
@@ -25,6 +26,9 @@ class ScannedDocument {
   final List<String> pagePaths;
   final bool hasFixed;
   final bool showsOriginal;
+
+  /// The name of the folder the user has put it in.
+  final String? folder;
 
   String get pdfPath => p.join(
     directory.path,
@@ -41,7 +45,7 @@ class DocumentStore {
   static const pdfFileName = 'belge.pdf';
   static const fixedPdfFileName = 'duzgun.pdf';
   // Raise the number when reading improves, so that old results are redone.
-  static const _textSuffix = '.metin12.txt';
+  static const _textVersion = 12;
   static const _metaFileName = 'bilgi.json';
   static const _pendingPrefix = '.yeni-';
 
@@ -69,6 +73,7 @@ class DocumentStore {
     required String? pdfPath,
     required List<String> pagePaths,
     String title = 'Tarama',
+    String? folder,
     DateTime? now,
   }) async {
     final createdAt = now ?? DateTime.now();
@@ -90,6 +95,7 @@ class DocumentStore {
         defaultName(createdAt, title),
         createdAt,
         false,
+        folder,
       );
       // The document appears in the list only once it is complete.
       final saved = await pending.rename(p.join(root.path, id));
@@ -133,31 +139,65 @@ class DocumentStore {
       document.name,
       document.createdAt,
       original,
+      document.folder,
     );
     return (await _read(document.directory))!;
   }
 
-  /// The text read earlier from the version of [document] now shown.
-  Future<String?> savedText(ScannedDocument document) async {
+  /// The text of every page, read earlier from the version of [document] now
+  /// shown. Null when it was never read, or by an older version of the app.
+  Future<List<String>?> savedText(ScannedDocument document) async {
     final file = _textFile(document);
-    return await file.exists() ? file.readAsString() : null;
+    return await file.exists() ? _split(await file.readAsString()) : null;
   }
 
-  Future<void> saveText(ScannedDocument document, String text) async {
+  /// Any text there is of [document], also an older one. Good enough to search.
+  Future<List<String>?> searchText(ScannedDocument document) async {
+    final saved = await savedText(document);
+    if (saved != null) return saved;
+    File? newest;
+    var version = 0;
+    await for (final file in document.directory.list()) {
+      final match = _textName.firstMatch(p.basename(file.path));
+      if (file is! File || match == null) continue;
+      if (int.parse(match[1]!) <= version) continue;
+      newest = file;
+      version = int.parse(match[1]!);
+    }
+    return newest == null ? null : _split(await newest.readAsString());
+  }
+
+  Future<void> saveText(ScannedDocument document, List<String> pages) async {
     final file = _textFile(document);
     final temp = File('${file.path}.tmp');
-    await temp.writeAsString(text, flush: true);
+    await temp.writeAsString(pages.join(_pageBreak), flush: true);
     await temp.rename(file.path);
   }
 
+  static const _pageBreak = '\f';
+  static final _textName = RegExp(r'^(?:belge|duzgun)\.metin(\d+)\.txt$');
+
+  /// Up to version 1.9.0 the pages were not kept apart.
+  static List<String> _split(String text) => text.split(_pageBreak);
+
   File _textFile(ScannedDocument document) =>
-      File('${p.withoutExtension(document.pdfPath)}$_textSuffix');
+      File('${p.withoutExtension(document.pdfPath)}.metin$_textVersion.txt');
 
   Future<void> rename(ScannedDocument document, String name) => _writeMeta(
     document.directory,
     name.trim(),
     document.createdAt,
     document.showsOriginal,
+    document.folder,
+  );
+
+  /// Puts [document] into the folder of that name, or into none.
+  Future<void> moveTo(ScannedDocument document, String? folder) => _writeMeta(
+    document.directory,
+    document.name,
+    document.createdAt,
+    document.showsOriginal,
+    folder,
   );
 
   Future<void> delete(ScannedDocument document) =>
@@ -214,6 +254,7 @@ class DocumentStore {
     String name,
     DateTime createdAt,
     bool showsOriginal,
+    String? folder,
   ) async {
     final target = p.join(dir.path, _metaFileName);
     final temp = File('$target.tmp');
@@ -222,6 +263,7 @@ class DocumentStore {
         'name': name,
         'createdAt': createdAt.toIso8601String(),
         'showsOriginal': showsOriginal,
+        'folder': ?folder,
       }),
       flush: true,
     );
@@ -238,6 +280,7 @@ class DocumentStore {
         : DateTime.fromMicrosecondsSinceEpoch(id);
     var name = defaultName(createdAt);
     var showsOriginal = false;
+    String? folder;
     try {
       final meta = jsonDecode(
         await File(p.join(dir.path, _metaFileName)).readAsString(),
@@ -246,6 +289,7 @@ class DocumentStore {
       name = meta['name'] as String;
       // Missing in documents saved by version 1.0.
       showsOriginal = meta['showsOriginal'] == true;
+      folder = meta['folder'] as String?;
     } catch (_) {
       // Keep the values derived from the folder.
     }
@@ -263,6 +307,7 @@ class DocumentStore {
       pagePaths: pages,
       hasFixed: hasFixed,
       showsOriginal: showsOriginal,
+      folder: folder,
     );
   }
 }
@@ -276,12 +321,18 @@ String formatDate(DateTime time) {
       '${two(time.hour)}.${two(time.minute)}';
 }
 
-/// Makes "İ", "I", "ı" and "i" match each other when searching.
-String searchKey(String text) => text
-    .replaceAll('İ', 'i')
-    .replaceAll('I', 'i')
-    .replaceAll('ı', 'i')
-    .toLowerCase();
+/// Makes letters match that look alike or that are often typed without their
+/// marks, as in "İ", "I" and "ı" or "ş" and "s". Every place stays the same.
+String searchKey(String text) =>
+    text.replaceAllMapped(_marked, (match) => _plain[match[0]]!).toLowerCase();
+
+const _plain = {
+  'İ': 'i', 'I': 'i', 'ı': 'i', 'Î': 'i', 'î': 'i', //
+  'Â': 'a', 'â': 'a', 'Û': 'u', 'û': 'u', 'Ü': 'u', 'ü': 'u', //
+  'Ö': 'o', 'ö': 'o', 'Ç': 'c', 'ç': 'c', 'Ş': 's', 'ş': 's', //
+  'Ğ': 'g', 'ğ': 'g', '’': "'",
+};
+final _marked = RegExp('[${_plain.keys.join()}]');
 
 /// Turns a document name into a file name that other apps accept.
 String shareName(String name, String extension) {

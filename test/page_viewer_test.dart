@@ -93,4 +93,32 @@ void main() {
     expect(scrolled(tester), greaterThan(100));
     expect(scale(tester), closeTo(2.5, .01));
   });
+
+  testWidgets('starts at a page and still reaches those above', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PageViewer(
+            pages: [for (var i = 0; i < 20; i++) '/yok$i.jpg'],
+            startPage: 7,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    double top(int page) =>
+        tester.getTopLeft(find.byKey(ValueKey('/yok$page.jpg'))).dy;
+    expect(top(7), 12);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 200));
+    await tester.pumpAndSettle();
+    expect(top(6), lessThan(top(7)));
+    expect(top(6), greaterThan(0));
+    await tester.fling(
+      find.byType(CustomScrollView),
+      const Offset(0, 3000),
+      9000,
+    );
+    await tester.pumpAndSettle();
+    expect(top(0), 12);
+  });
 }

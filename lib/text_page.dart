@@ -38,23 +38,23 @@ class _TextPageState extends State<TextPage> {
 
   Future<void> _read() async {
     try {
-      var text = await widget.store.savedText(widget.document);
-      if (text == null) {
-        final pages = <String>[];
+      var pages = await widget.store.savedText(widget.document);
+      if (pages == null) {
+        pages = [];
         for (final path in widget.document.pagePaths) {
           final page = await widget.readPage(path);
           pages.add(page.text);
           _problem ??= page.problem;
           // Stop when the user has left the screen.
           if (!mounted) return;
-          setState(() => _done = pages.length);
+          setState(() => _done++);
         }
-        text = pages.where((page) => page.isNotEmpty).join('\n\n');
         // Read again next time when a part of the reading did not work.
         if (_problem == null) {
-          await widget.store.saveText(widget.document, text);
+          await widget.store.saveText(widget.document, pages);
         }
       }
+      final text = pages.where((page) => page.isNotEmpty).join('\n\n');
       if (mounted) setState(() => _text = text);
     } catch (error, stack) {
       debugPrint('Text recognition failed: $error\n$stack');
