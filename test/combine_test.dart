@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:belge_tarayici/document_fixer.dart';
 import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/page_lines.dart';
+import 'package:belge_tarayici/receipt.dart';
 import 'package:belge_tarayici/searchable_pdf.dart';
 import 'package:belge_tarayici/signature.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -114,7 +115,11 @@ void main() {
     await store.saveText(original, ['b', 'i', 'ü']);
     a = await store.showOriginal(original, false);
 
+    await store.saveReceipts(a, {2: const Receipt(shop: 'Son', total: 5)});
     a = await store.arrange(a, [2, 0]);
+    final receipts = await store.savedReceipts(a);
+    expect(receipts.keys, [0]);
+    expect(receipts[0]!.shop, 'Son');
     expect(await reds(a), [150, 50]);
     expect(a.hasFixed, isTrue);
     expect(a.folder, 'Ev');

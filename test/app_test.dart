@@ -7,6 +7,7 @@ import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/main.dart';
 import 'package:belge_tarayici/page_lines.dart';
 import 'package:belge_tarayici/page_viewer.dart';
+import 'package:belge_tarayici/receipt.dart';
 import 'package:belge_tarayici/scanner.dart';
 import 'package:belge_tarayici/share.dart';
 import 'package:belge_tarayici/signature.dart';
@@ -148,6 +149,18 @@ class FakeStore extends DocumentStore {
     return add(pdfPath: null, pagePaths: document.pagePaths, title: 'İmzalı');
   }
 
+  final receipts = <String, Map<int, Receipt>>{};
+
+  @override
+  Future<Map<int, Receipt>> savedReceipts(ScannedDocument document) async =>
+      receipts[document.directory.path] ?? {};
+
+  @override
+  Future<void> saveReceipts(
+    ScannedDocument document,
+    Map<int, Receipt> receipts,
+  ) async => (this.receipts[document.directory.path] ??= {}).addAll(receipts);
+
   @override
   Future<Size?> pageSize(String path) async => const Size(100, 140);
 
@@ -216,6 +229,10 @@ class FakeSharing implements Sharing {
   @override
   Future<void> word(ScannedDocument document, Uint8List file) async =>
       shared.add('word ${document.name}');
+
+  @override
+  Future<void> table(Uint8List file, String name) async =>
+      shared.add('tablo $name');
 
   @override
   Future<void> images(ScannedDocument document) async =>
@@ -1045,5 +1062,65 @@ void main() {
     await tester.tap(find.text('Tarama 1'));
     await tester.pumpAndSettle();
     expect(find.text('1 / 1 · Sayfa 2'), findsOneWidget);
+  });
+
+  testWidgets('makes a table of receipts and keeps the corrections', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 3000);
+    addTearDown(tester.view.reset);
+    final receipts = await store.add(
+      pdfPath: null,
+      pagePaths: ['/1.jpg', '/2.jpg'],
+      title: 'Fişler',
+    );
+    await store.saveText(
+      receipts,
+      ['', ''],
+      [
+        [
+          const PageLine('ÖRNEK MARKET', 0, 0, 90, 10),
+          const PageLine('TOPLAM 12,50', 0, 40, 90, 50),
+        ],
+        [const PageLine('KDV 1,00', 0, 0, 90, 10)],
+      ],
+    );
+    await start(tester, twoPages);
+    await tester.longPress(find.text('Fişler 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Seçilenler menüsü'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fişleri tabloya aktar'));
+    await tester.pumpAndSettle();
+    expect(find.text('ÖRNEK MARKET'), findsOneWidget);
+    expect(find.text('2 fiş\n12,50 TL'), findsOneWidget);
+    expect(find.text('Fişle karşılaştır'), findsOneWidget);
+
+    Finder total(int index) =>
+        find.widgetWithText(TextFormField, 'Toplam (TL)').at(index);
+    await tester.enterText(total(1), '7,x');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Excel olarak paylaş'));
+    await tester.pumpAndSettle();
+    expect(find.text('Önce kırmızı alanları düzelt.'), findsOneWidget);
+    await tester.enterText(total(1), '7,5');
+    await tester.pumpAndSettle();
+    expect(find.text('2 fiş\n20,00 TL'), findsOneWidget);
+    await tester.tap(find.text('Excel olarak paylaş'));
+    await tester.pumpAndSettle();
+    expect(sharing.shared.single, startsWith('tablo Fişler '));
+
+    // The correction is there the next time; the untouched page is read anew.
+    expect(store.receipts.values.single.keys, [1]);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Seçilenler menüsü'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Fişleri tabloya aktar'));
+    await tester.pumpAndSettle();
+    expect(find.text('7,50'), findsOneWidget);
+    await tester.tap(find.byTooltip('Tablodan çıkar').first);
+    await tester.pumpAndSettle();
+    expect(find.text('1 fiş\n7,50 TL'), findsOneWidget);
   });
 }

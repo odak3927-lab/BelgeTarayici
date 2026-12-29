@@ -28,6 +28,7 @@ const _types = {
   '.docx':
       'application/vnd.openxmlformats-officedocument'
       '.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 };
 
 /// Opens Android's share sheet.
@@ -66,6 +67,10 @@ class Sharing {
 
   Future<void> text(String text) =>
       SharePlus.instance.share(ShareParams(text: text));
+
+  /// An Excel file.
+  Future<void> table(Uint8List file, String name) =>
+      _files({'': shareName(name, '.xlsx')}, (_) async => file);
 
   /// Shares copies, so that the receiver sees the document's own name.
   /// What [make] gives is sent instead of the file itself.

@@ -29,7 +29,7 @@ Future<void> main() async {
 
 /// Shown on the home screen, so that it is clear which version is installed.
 /// Must match pubspec.yaml; a test checks it.
-const appVersion = '1.12.0';
+const appVersion = '1.13.0';
 
 class BelgeTarayiciApp extends StatelessWidget {
   const BelgeTarayiciApp({

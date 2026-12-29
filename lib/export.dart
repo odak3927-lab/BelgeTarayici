@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'document_store.dart';
 import 'ocr.dart';
 import 'page_lines.dart';
+import 'receipt_page.dart';
 import 'searchable_pdf.dart';
 import 'share.dart';
 import 'word_file.dart';
@@ -87,6 +88,53 @@ Future<List<List<PageLine>>?> linesOf(
   );
   if (go == true && lines == null) throw StateError('Nothing could be read');
   return lines;
+}
+
+/// Opens the table of the receipts on the pages of [documents].
+Future<void> openReceipts(
+  BuildContext context,
+  List<ScannedDocument> documents,
+  DocumentStore store,
+  Sharing sharing,
+  ReadPageFunction readPage,
+) async {
+  final navigator = Navigator.of(context);
+  final lines = <String, List<List<PageLine>>>{};
+  final unread = <ScannedDocument>[];
+  for (final document in documents) {
+    final saved = await store.savedLines(document);
+    saved == null ? unread.add(document) : lines[document.pdfPath] = saved;
+  }
+  if (unread.isNotEmpty) {
+    if (!context.mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ReadingDialog(
+        documents: unread,
+        store: store,
+        readPage: readPage,
+        message: 'Fişlerin yazısı okunuyor.',
+        onRead: (document, pages) =>
+            lines[document.pdfPath] = [for (final page in pages) page.lines],
+      ),
+    );
+    if (go != true) return;
+  }
+  await navigator.push(
+    MaterialPageRoute<void>(
+      builder: (_) => ReceiptPage(
+        documents: documents,
+        // A page that could not be read is filled in by hand.
+        lines: [
+          for (final document in documents)
+            lines[document.pdfPath] ?? [for (final _ in document.pagePaths) []],
+        ],
+        store: store,
+        sharing: sharing,
+      ),
+    ),
+  );
 }
 
 /// Shares the text of [document] as a Word file.

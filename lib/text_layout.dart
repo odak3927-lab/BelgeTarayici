@@ -37,7 +37,7 @@ String layoutText(List<OcrLine> lines, {TurkishWords? known}) {
       if (line.text.trim().isNotEmpty) line,
   ];
   if (usable.isEmpty) return '';
-  return _columns(_rows(usable))
+  return _columns(rowsOf(usable))
       .map((column) => _paragraphs(column, known))
       .where((text) => text.isNotEmpty)
       .join('\n\n');
@@ -45,7 +45,7 @@ String layoutText(List<OcrLine> lines, {TurkishWords? known}) {
 
 /// Pieces that stand next to each other, for example in justified text where
 /// wide gaps split a line, become one row.
-List<List<OcrLine>> _rows(List<OcrLine> lines) {
+List<List<OcrLine>> rowsOf(List<OcrLine> lines) {
   final rows = <List<OcrLine>>[];
   for (final line in [...lines]..sort((a, b) => a.middle.compareTo(b.middle))) {
     final last = rows.lastOrNull;
@@ -82,8 +82,8 @@ List<List<OcrLine>> _columns(List<List<OcrLine>> rows) {
     if (gap == null) continue;
     return [
       if (skip > 0) joined(rows.take(skip)),
-      ..._columns(_rows([...body.where((line) => line.right <= gap)])),
-      ..._columns(_rows([...body.where((line) => line.left >= gap)])),
+      ..._columns(rowsOf([...body.where((line) => line.right <= gap)])),
+      ..._columns(rowsOf([...body.where((line) => line.left >= gap)])),
     ];
   }
   return [joined(rows)];

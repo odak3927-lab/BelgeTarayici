@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import 'document_fixer.dart';
 import 'page_lines.dart';
+import 'receipt.dart';
 import 'searchable_pdf.dart';
 import 'signature.dart';
 
@@ -326,6 +327,12 @@ class DocumentStore {
         document.showsOriginal,
         document.folder,
       );
+      final receipts = await savedReceipts(document);
+      if (receipts.isNotEmpty) {
+        await _writeReceipts(pending, {
+          for (final (index, page) in order.indexed) index: ?receipts[page],
+        });
+      }
       final old = Directory(p.join(root.path, '$_replacedPrefix$id'));
       if (await old.exists()) await old.delete(recursive: true);
       await Directory(document.directory.path).rename(old.path);
@@ -357,6 +364,44 @@ class DocumentStore {
       return null;
     }
   }
+
+  static const _receiptsName = 'fisler.json';
+
+  /// The receipts on the pages of [document] that the user has corrected, by
+  /// page.
+  Future<Map<int, Receipt>> savedReceipts(ScannedDocument document) async {
+    final file = File(p.join(document.directory.path, _receiptsName));
+    if (!await file.exists()) return {};
+    try {
+      final json =
+          jsonDecode(await file.readAsString()) as Map<String, Object?>;
+      return {
+        for (final MapEntry(:key, :value) in json.entries)
+          int.parse(key): Receipt.fromJson(value! as Map<String, Object?>),
+      };
+    } catch (error) {
+      debugPrint('Unreadable receipts in ${file.path}: $error');
+      return {};
+    }
+  }
+
+  /// Adds [receipts] to those that were kept before.
+  Future<void> saveReceipts(
+    ScannedDocument document,
+    Map<int, Receipt> receipts,
+  ) async => _writeReceipts(document.directory, {
+    ...await savedReceipts(document),
+    ...receipts,
+  });
+
+  Future<void> _writeReceipts(Directory folder, Map<int, Receipt> receipts) =>
+      _replace(
+        File(p.join(folder.path, _receiptsName)),
+        jsonEncode({
+          for (final MapEntry(:key, :value) in receipts.entries)
+            '$key': value.toJson(),
+        }),
+      );
 
   File get _signatureFile => File(p.join(root.path, 'imza.json'));
 

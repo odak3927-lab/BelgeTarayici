@@ -463,6 +463,22 @@ class _HomePageState extends State<HomePage> {
     await _guard(_reload, 'Taramalar okunamadı.');
   }
 
+  Future<void> _makeTable(List<ScannedDocument> chosen) => _guard(() async {
+    _covered = true;
+    try {
+      await openReceipts(
+        context,
+        chosen,
+        widget.store,
+        widget.sharing,
+        widget.readPage,
+      );
+    } finally {
+      _covered = false;
+      unawaited(_reload());
+    }
+  }, 'Fiş tablosu açılamadı.');
+
   /// Makes one document of [chosen], page after page as they were ticked.
   Future<void> _merge(List<ScannedDocument> chosen) async {
     final folders = {for (final document in chosen) document.folder};
@@ -706,6 +722,10 @@ class _HomePageState extends State<HomePage> {
               enabled: chosen.length > 1,
               onTap: () => _merge(chosen),
               child: const Text('Tek belgede birleştir'),
+            ),
+            PopupMenuItem(
+              onTap: () => _makeTable(chosen),
+              child: const Text('Fişleri tabloya aktar'),
             ),
           ],
         ),

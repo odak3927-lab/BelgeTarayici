@@ -15,6 +15,7 @@ Android telefonlar için sade bir belge tarayıcı.
 - Belgeleri tek belgede birleştirir, sayfaların sırasını değiştirir, sayfa siler.
 - Belgeye parmakla çizilen imzayı koyar.
 - PDF'i şifreleyerek paylaşır (AES-256).
+- Fişlerdeki işyeri, tarih, KDV, toplam ve ürünleri Excel tablosuna aktarır.
 - Bütün belgeleri tek dosyaya yedekler ve o dosyadan geri yükler.
 - Üyelik ve sunucu yoktur. Taramalar telefonda kalır.
 

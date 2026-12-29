@@ -220,6 +220,17 @@ class _DocumentPageState extends State<DocumentPage> {
     'Belge paylaşılamadı.',
   );
 
+  Future<void> _makeTable() => _guard(
+    () => openReceipts(
+      context,
+      [_document],
+      widget.store,
+      widget.sharing,
+      widget.readPage,
+    ),
+    'Fiş tablosu açılamadı.',
+  );
+
   Future<void> _shareLocked() async {
     final password = await showDialog<String>(
       context: context,
@@ -339,6 +350,11 @@ class _DocumentPageState extends State<DocumentPage> {
                         onTap: _shareLocked,
                         child: const Text('Şifreli PDF paylaş'),
                       ),
+                      if (pages.isNotEmpty)
+                        PopupMenuItem(
+                          onTap: _makeTable,
+                          child: const Text('Fiş tablosu yap'),
+                        ),
                       if (pages.isNotEmpty)
                         PopupMenuItem(
                           onTap: _sign,
