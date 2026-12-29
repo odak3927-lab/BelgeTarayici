@@ -9,6 +9,7 @@ Android telefonlar için sade bir belge tarayıcı.
 - Galerideki resimleri de belgeye çevirir.
 - Birden çok sayfayı tek PDF'te toplar.
 - Taramaları listeler, arar, yeniden adlandırır, siler ve paylaşır.
+- Bütün belgeleri tek dosyaya yedekler ve o dosyadan geri yükler.
 - Üyelik ve sunucu yoktur. Taramalar telefonda kalır.
 
 64 bit bir telefon, Android 7 veya üstü ve Google Play hizmetleri gerekir. Tarama ekranı
@@ -25,6 +26,7 @@ gzip ile sıkıştırılmıştır.
 ```sh
 flutter pub get
 flutter test
+(cd android && ./gradlew :app:testDebugUnitTest)
 flutter run
 ```
 

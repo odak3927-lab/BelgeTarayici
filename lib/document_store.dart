@@ -163,6 +163,49 @@ class DocumentStore {
   Future<void> delete(ScannedDocument document) =>
       document.directory.delete(recursive: true);
 
+  /// An empty folder to unpack a backup into.
+  Future<Directory> prepareRestore() async {
+    final folder = Directory(p.join(root.path, '${_pendingPrefix}yedek'));
+    await dropRestore(folder);
+    return folder.create(recursive: true);
+  }
+
+  /// Takes over the documents that were unpacked into [folder] and removes it.
+  /// Documents that are still on the phone stay as they are.
+  Future<({int added, int kept})> finishRestore(Directory folder) async {
+    var added = 0, kept = 0;
+    await for (final entry in folder.list()) {
+      if (entry is! Directory || await _read(entry) == null) continue;
+      final target = Directory(p.join(root.path, p.basename(entry.path)));
+      if (await target.exists()) {
+        kept++;
+      } else {
+        await entry.rename(target.path);
+        added++;
+      }
+    }
+    await dropRestore(folder);
+    return (added: added, kept: kept);
+  }
+
+  Future<void> dropRestore(Directory folder) async {
+    if (await folder.exists()) await folder.delete(recursive: true);
+  }
+
+  File get _backupNote => File(p.join(root.path, 'son-yedek.txt'));
+
+  /// When the last backup was made on this phone.
+  Future<DateTime?> lastBackup() async {
+    try {
+      return DateTime.parse(await _backupNote.readAsString());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> noteBackup(DateTime time) =>
+      _backupNote.writeAsString(time.toIso8601String(), flush: true);
+
   static String _pageName(String prefix, int index) =>
       '${prefix}_${(index + 1).toString().padLeft(4, '0')}.jpg';
 

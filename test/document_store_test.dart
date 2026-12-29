@@ -49,6 +49,42 @@ void main() {
     expect([for (final d in await store.list()) d.createdAt.day], [3, 2, 1]);
   });
 
+  test('restores deleted documents and leaves the others alone', () async {
+    final first = await add(DateTime(2026, 1, 1));
+    final second = await add(DateTime(2026, 1, 2));
+    await store.saveText(first, 'eski yazı');
+    final folder = await store.prepareRestore();
+    for (final document in [first, second]) {
+      final copy = p.join(folder.path, p.basename(document.directory.path));
+      await Directory(copy).create();
+      await for (final file in document.directory.list()) {
+        await File(file.path).copy(p.join(copy, p.basename(file.path)));
+      }
+    }
+    // No document at all.
+    await Directory(p.join(folder.path, '7')).create();
+    expect(await store.list(), hasLength(2));
+    await store.delete(first);
+    await store.rename(second, 'Yeni ad');
+
+    expect(await store.finishRestore(folder), (added: 1, kept: 1));
+    expect(await folder.exists(), isFalse);
+    final documents = await store.list();
+    expect(
+      [for (final d in documents) d.name],
+      ['Yeni ad', 'Tarama 01.01.2026 00.00'],
+    );
+    expect(await store.savedText(documents.last), 'eski yazı');
+  });
+
+  test('remembers the last backup', () async {
+    await add(DateTime(2026));
+    expect(await store.lastBackup(), isNull);
+    await store.noteBackup(DateTime(2026, 5, 4, 3));
+    expect(await store.lastBackup(), DateTime(2026, 5, 4, 3));
+    expect(await store.list(), hasLength(1));
+  });
+
   test('renames and deletes', () async {
     final document = await add(DateTime(2026));
     await store.rename(document, '  Kira sözleşmesi ');

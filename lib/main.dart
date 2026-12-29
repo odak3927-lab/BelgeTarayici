@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'backup.dart';
 import 'card_page.dart';
 import 'document_store.dart';
 import 'home_page.dart';
@@ -21,13 +22,14 @@ Future<void> main() async {
       captureCard: captureCardOnPhone,
       sharing: const Sharing(),
       readPage: readPageOnPhone,
+      backup: const Backup(),
     ),
   );
 }
 
 /// Shown on the home screen, so that it is clear which version is installed.
 /// Must match pubspec.yaml; a test checks it.
-const appVersion = '1.8.11';
+const appVersion = '1.9.0';
 
 class BelgeTarayiciApp extends StatelessWidget {
   const BelgeTarayiciApp({
@@ -37,6 +39,7 @@ class BelgeTarayiciApp extends StatelessWidget {
     required this.captureCard,
     required this.sharing,
     required this.readPage,
+    required this.backup,
   });
 
   final DocumentStore store;
@@ -44,6 +47,7 @@ class BelgeTarayiciApp extends StatelessWidget {
   final CaptureCardFunction captureCard;
   final Sharing sharing;
   final ReadPageFunction readPage;
+  final Backup backup;
 
   @override
   Widget build(BuildContext context) {
@@ -68,6 +72,7 @@ class BelgeTarayiciApp extends StatelessWidget {
         captureCard: captureCard,
         sharing: sharing,
         readPage: readPage,
+        backup: backup,
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:belge_tarayici/backup.dart';
 import 'package:belge_tarayici/card_page.dart';
 import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/main.dart';
@@ -86,6 +87,26 @@ class FakeStore extends DocumentStore {
   Future<void> rename(ScannedDocument document, String name) async =>
       _change(document, name: name);
 
+  DateTime? backedUp;
+
+  @override
+  Future<DateTime?> lastBackup() async => backedUp;
+
+  @override
+  Future<void> noteBackup(DateTime time) async => backedUp = time;
+
+  @override
+  Future<Directory> prepareRestore() async => Directory('/yok/yedek');
+
+  @override
+  Future<void> dropRestore(Directory folder) async {}
+
+  @override
+  Future<({int added, int kept})> finishRestore(Directory folder) async {
+    await add(pdfPath: null, pagePaths: ['/1.jpg'], title: 'Yedekten');
+    return (added: 1, kept: 2);
+  }
+
   @override
   Future<void> delete(ScannedDocument document) async =>
       documents.remove(document);
@@ -104,6 +125,19 @@ class FakeSharing implements Sharing {
 
   @override
   Future<void> text(String text) async => shared.add('metin $text');
+}
+
+class FakeBackup implements Backup {
+  bool chooses = true;
+  bool fails = false;
+
+  Future<bool> _answer() async => fails ? throw Exception('yedek') : chooses;
+
+  @override
+  Future<bool> save(Directory root, String name) => _answer();
+
+  @override
+  Future<bool> load(Directory target) => _answer();
 }
 
 void main() {
@@ -129,12 +163,14 @@ void main() {
 
   late FakeStore store;
   late FakeSharing sharing;
+  late FakeBackup backup;
   final readPages = <String>[];
   String? problem;
 
   setUp(() {
     store = FakeStore();
     sharing = FakeSharing();
+    backup = FakeBackup();
     readPages.clear();
     problem = null;
   });
@@ -150,6 +186,7 @@ void main() {
         scan: scan,
         captureCard: (_) async => card,
         sharing: sharing,
+        backup: backup,
         readPage: (path) async {
           readPages.add(path);
           return (text: 'yazı $path', problem: problem);
@@ -179,6 +216,58 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Tarama 1'), findsOneWidget);
     expect(find.textContaining('2 sayfa'), findsOneWidget);
+  });
+
+  Future<void> safety(WidgetTester tester, String action, String yes) async {
+    await tester.tap(find.byTooltip('Yedekleme'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(action));
+    await tester.pumpAndSettle();
+    if (find.text(yes).evaluate().isEmpty) return;
+    await tester.tap(find.text(yes));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('backs up all documents and says when', (tester) async {
+    await start(tester, twoPages);
+    await safety(tester, 'Yedekle', 'Yer seç');
+    expect(find.text('Yedeklenecek belge yok.'), findsOneWidget);
+    await store.add(pdfPath: null, pagePaths: ['/1.jpg']);
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tara'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    backup.chooses = false;
+    await safety(tester, 'Yedekle', 'Yer seç');
+    expect(store.backedUp, isNull);
+    backup
+      ..chooses = true
+      ..fails = true;
+    await safety(tester, 'Yedekle', 'Yer seç');
+    expect(find.textContaining('Yedek alınamadı'), findsOneWidget);
+    expect(store.backedUp, isNull);
+    backup.fails = false;
+    await safety(tester, 'Yedekle', 'Yer seç');
+    expect(find.text('2 belge yedeklendi.'), findsOneWidget);
+    await tester.tap(find.byTooltip('Yedekleme'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Son yedek:'), findsOneWidget);
+  });
+
+  testWidgets('restores a backup into the list', (tester) async {
+    await start(tester, twoPages);
+    backup.fails = true;
+    await safety(tester, 'Yedekten geri yükle', 'Dosya seç');
+    expect(find.textContaining('Geri yüklenemedi'), findsOneWidget);
+    backup.fails = false;
+    await safety(tester, 'Yedekten geri yükle', 'Dosya seç');
+    expect(
+      find.text('1 belge geri yüklendi. 2 belge zaten telefondaydı.'),
+      findsOneWidget,
+    );
+    expect(find.text('Yedekten 1'), findsOneWidget);
   });
 
   testWidgets('puts both sides of a card in one document', (tester) async {

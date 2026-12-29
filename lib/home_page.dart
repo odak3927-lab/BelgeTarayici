@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'backup.dart';
 import 'card_page.dart';
 import 'document_page.dart';
 import 'document_store.dart';
@@ -9,6 +10,8 @@ import 'ocr.dart';
 import 'scanner.dart';
 import 'share.dart';
 import 'text_page.dart';
+
+enum _Safety { save, restore }
 
 enum _Action { text, share, rename, delete }
 
@@ -34,6 +37,7 @@ class HomePage extends StatefulWidget {
     required this.captureCard,
     required this.sharing,
     required this.readPage,
+    required this.backup,
   });
 
   final String version;
@@ -42,6 +46,7 @@ class HomePage extends StatefulWidget {
   final CaptureCardFunction captureCard;
   final Sharing sharing;
   final ReadPageFunction readPage;
+  final Backup backup;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -51,7 +56,10 @@ class _HomePageState extends State<HomePage> {
   List<ScannedDocument>? _documents;
   String _query = '';
   bool _scanning = false;
-  bool _fixing = false;
+
+  /// What the user is waiting for, shown above the list.
+  String? _progress;
+  DateTime? _lastBackup;
 
   /// Folders of the documents ticked for deleting; null when not choosing.
   Set<String>? _chosen;
@@ -64,7 +72,12 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _reload() async {
     final documents = await widget.store.list();
-    if (mounted) setState(() => _documents = documents);
+    final lastBackup = await widget.store.lastBackup();
+    if (!mounted) return;
+    setState(() {
+      _documents = documents;
+      _lastBackup = lastBackup;
+    });
   }
 
   /// Runs [action] and tells the user when it fails.
@@ -161,7 +174,7 @@ class _HomePageState extends State<HomePage> {
           title: card ? 'Kimlik' : 'Tarama',
         );
         if (result.pdfPath == null) deleteCopies(result.pagePaths);
-        if (mounted) setState(() => _fixing = true);
+        if (mounted) setState(() => _progress = 'Sayfalar düzenleniyor…');
         await _reload();
         try {
           document = await (card
@@ -190,10 +203,110 @@ class _HomePageState extends State<HomePage> {
       if (mounted) {
         setState(() {
           _scanning = false;
-          _fixing = false;
+          _progress = null;
         });
       }
     }
+  }
+
+  Future<bool> _ask(String title, String text, String yes) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(title),
+          content: Text(text),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Vazgeç'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(yes),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+
+  /// Runs [work], and lets the user start nothing else meanwhile.
+  Future<void> _busyWith(
+    String progress,
+    Future<void> Function() work,
+    String message,
+  ) async {
+    if (_scanning) return;
+    setState(() {
+      _scanning = true;
+      _progress = progress;
+    });
+    await _guard(work, message);
+    if (!mounted) return;
+    setState(() {
+      _scanning = false;
+      _progress = null;
+    });
+  }
+
+  Future<void> _backUp() async {
+    final count = _documents?.length ?? 0;
+    if (count == 0) return _notify('Yedeklenecek belge yok.');
+    if (!await _ask(
+      '$count belge yedeklensin mi?',
+      'Hepsi tek bir dosyada toplanır. Şimdi dosyanın yerini seçeceksin. '
+          'Telefon bozulursa kaybolmaması için Google Drive gibi telefonun '
+          'dışında bir yer daha güvenlidir.\n\n'
+          'Dosya şifreli değildir. Kimlik gibi özel belgelerin varsa '
+          'yalnızca güvendiğin bir yere kaydet.',
+      'Yer seç',
+    )) {
+      return;
+    }
+    await _busyWith('Yedekleniyor, uygulamayı kapatma…', () async {
+      final now = DateTime.now();
+      if (!await widget.backup.save(widget.store.root, backupName(now))) return;
+      _notify('$count belge yedeklendi.');
+      await widget.store.noteBackup(now);
+      await _reload();
+    }, 'Yedek alınamadı. Yeterli boş yer olduğundan emin ol.');
+  }
+
+  Future<void> _restore() async {
+    if (!await _ask(
+      'Yedekten geri yüklensin mi?',
+      'Yedek dosyasını seç (belge-tarayici-yedek ile başlar). İçindeki '
+          'belgeler listeye eklenir. Şu an telefonda olan belgeler silinmez '
+          've değişmez.',
+      'Dosya seç',
+    )) {
+      return;
+    }
+    await _busyWith(
+      'Geri yükleniyor, uygulamayı kapatma…',
+      () async {
+        final folder = await widget.store.prepareRestore();
+        final ({int added, int kept}) result;
+        try {
+          if (!await widget.backup.load(folder)) {
+            return await widget.store.dropRestore(folder);
+          }
+          result = await widget.store.finishRestore(folder);
+        } catch (_) {
+          await widget.store.dropRestore(folder);
+          rethrow;
+        }
+        await _reload();
+        final (:added, :kept) = result;
+        final already = kept == 0 ? '' : ' $kept belge zaten telefondaydı.';
+        _notify(
+          added == 0
+              ? 'Yeni belge eklenmedi.$already'
+              : '$added belge geri yüklendi.$already',
+        );
+      },
+      'Geri yüklenemedi. Seçtiğin dosya eksik olabilir ya da bu uygulamanın '
+          'yedeği değildir. Telefonda boş yer olduğundan da emin ol.',
+    );
   }
 
   Future<void> _open(ScannedDocument document) async {
@@ -239,30 +352,14 @@ class _HomePageState extends State<HomePage> {
   Future<void> _delete(List<ScannedDocument> documents) async {
     if (documents.isEmpty) return;
     final one = documents.length == 1;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          one ? 'Belge silinsin mi?' : '${documents.length} belge silinsin mi?',
-        ),
-        content: Text(
-          one
-              ? '"${documents.single.name}" kalıcı olarak silinecek.'
-              : 'Seçtiğin belgeler kalıcı olarak silinecek.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Vazgeç'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Sil'),
-          ),
-        ],
-      ),
+    final confirmed = await _ask(
+      one ? 'Belge silinsin mi?' : '${documents.length} belge silinsin mi?',
+      one
+          ? '"${documents.single.name}" kalıcı olarak silinecek.'
+          : 'Seçtiğin belgeler kalıcı olarak silinecek.',
+      'Sil',
     );
-    if (confirmed != true) return;
+    if (!confirmed) return;
     if (mounted) setState(() => _chosen = null);
     await _guard(() async {
       try {
@@ -360,12 +457,41 @@ class _HomePageState extends State<HomePage> {
           : AppBar(
               title: const Text('Belgelerim'),
               actions: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 16),
-                  child: Text(
-                    'Sürüm ${widget.version}',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
+                Text(
+                  'Sürüm ${widget.version}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                PopupMenuButton<_Safety>(
+                  enabled: !_scanning,
+                  tooltip: 'Yedekleme',
+                  icon: const Icon(Icons.settings_backup_restore),
+                  onSelected: (action) => switch (action) {
+                    _Safety.save => _backUp(),
+                    _Safety.restore => _restore(),
+                  },
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: _Safety.save,
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.save_outlined),
+                        title: const Text('Yedekle'),
+                        subtitle: Text(
+                          _lastBackup == null
+                              ? 'Henüz yedek alınmadı'
+                              : 'Son yedek: ${formatDate(_lastBackup!)}',
+                        ),
+                      ),
+                    ),
+                    const PopupMenuItem(
+                      value: _Safety.restore,
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.settings_backup_restore),
+                        title: Text('Yedekten geri yükle'),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -395,12 +521,9 @@ class _HomePageState extends State<HomePage> {
                 ],
               ),
             ),
-          if (_fixing) ...[
+          if (_progress case final progress?) ...[
             const LinearProgressIndicator(),
-            const Padding(
-              padding: EdgeInsets.all(8),
-              child: Text('Sayfalar düzenleniyor…'),
-            ),
+            Padding(padding: const EdgeInsets.all(8), child: Text(progress)),
           ],
           // The key keeps the search field while the rows above come and go.
           Expanded(key: const ValueKey('list'), child: _body()),
