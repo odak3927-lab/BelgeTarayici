@@ -1,0 +1,184 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'document_store.dart';
+import 'ocr.dart';
+import 'page_lines.dart';
+import 'searchable_pdf.dart';
+import 'share.dart';
+import 'word_file.dart';
+
+/// Shares [documents] as PDFs that can be searched. What was not read before is
+/// read first; the user may send them without waiting for that.
+Future<void> sharePdfs(
+  BuildContext context,
+  List<ScannedDocument> documents,
+  DocumentStore store,
+  Sharing sharing,
+  ReadPageFunction readPage,
+) async {
+  final lines = <String, List<List<PageLine>>>{};
+  final unread = <ScannedDocument>[];
+  for (final document in documents) {
+    final saved = await store.savedLines(document);
+    saved == null ? unread.add(document) : lines[document.pdfPath] = saved;
+  }
+  if (unread.isNotEmpty) {
+    if (!context.mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ReadingDialog(
+        documents: unread,
+        store: store,
+        readPage: readPage,
+        skip: 'Beklemeden paylaş',
+        message: "PDF'te arama yapılabilsin diye yazı bir kez okunuyor.",
+        onRead: (document, pages) =>
+            lines[document.pdfPath] = [for (final page in pages) page.lines],
+      ),
+    );
+    if (go != true) return;
+  }
+  await sharing.pdfs(documents, (document) async {
+    final read = lines[document.pdfPath];
+    if (read == null || read.every((page) => page.isEmpty)) return null;
+    try {
+      return await makeSearchable(document, read);
+    } catch (error, stack) {
+      // The PDF as it was saved is better than none.
+      debugPrint('Searchable PDF failed: $error\n$stack');
+      return null;
+    }
+  });
+}
+
+/// Shares the text of [document] as a Word file.
+Future<void> shareWord(
+  BuildContext context,
+  ScannedDocument document,
+  DocumentStore store,
+  Sharing sharing,
+  ReadPageFunction readPage,
+) async {
+  final messenger = ScaffoldMessenger.of(context);
+  var pages = await store.savedText(document);
+  if (pages == null) {
+    if (!context.mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ReadingDialog(
+        documents: [document],
+        store: store,
+        readPage: readPage,
+        message: 'Word belgesi için yazı okunuyor.',
+        onRead: (_, read) => pages = [for (final page in read) page.text],
+      ),
+    );
+    if (go != true) return;
+  }
+  final read = pages;
+  if (read == null) throw StateError('The text could not be read');
+  if (read.every((page) => page.trim().isEmpty)) {
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Bu taramada yazı bulunamadı.')),
+    );
+    return;
+  }
+  await sharing.word(document, wordFile(read));
+}
+
+/// Reads [documents] and closes with true. Closes with null when the user gives
+/// up, and with true at once when the user presses [skip].
+class _ReadingDialog extends StatefulWidget {
+  const _ReadingDialog({
+    required this.documents,
+    required this.store,
+    required this.readPage,
+    required this.message,
+    required this.onRead,
+    this.skip,
+  });
+
+  final List<ScannedDocument> documents;
+  final DocumentStore store;
+  final ReadPageFunction readPage;
+  final String message;
+  final String? skip;
+  final void Function(ScannedDocument document, List<PageText> pages) onRead;
+
+  @override
+  State<_ReadingDialog> createState() => _ReadingDialogState();
+}
+
+class _ReadingDialogState extends State<_ReadingDialog> {
+  var _done = 0;
+  var _closed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _read();
+  }
+
+  Future<void> _read() async {
+    for (final document in widget.documents) {
+      try {
+        final pages = <PageText>[];
+        for (final path in document.pagePaths) {
+          pages.add(await widget.readPage(path));
+          if (_closed || !mounted) return;
+          setState(() => _done++);
+        }
+        // Read again next time when a part of the reading did not work.
+        if (pages.every((page) => page.problem == null)) {
+          await widget.store.saveText(
+            document,
+            [for (final page in pages) page.text],
+            [for (final page in pages) page.lines],
+          );
+        }
+        if (_closed || !mounted) return;
+        widget.onRead(document, pages);
+      } catch (error, stack) {
+        debugPrint('Text recognition failed: $error\n$stack');
+        if (_closed || !mounted) return;
+      }
+    }
+    _close(true);
+  }
+
+  /// Only once: while the dialog fades out, the reading may end as well.
+  void _close(bool? go) {
+    if (_closed || !mounted) return;
+    _closed = true;
+    Navigator.of(context).pop(go);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final total = widget.documents.fold(
+      0,
+      (sum, document) => sum + document.pagePaths.length,
+    );
+    return AlertDialog(
+      title: const Text('Yazı okunuyor'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(widget.message),
+          const SizedBox(height: 16),
+          LinearProgressIndicator(value: total == 0 ? null : _done / total),
+          const SizedBox(height: 8),
+          Text('$_done / $total sayfa'),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => _close(null), child: const Text('Vazgeç')),
+        if (widget.skip case final skip?)
+          TextButton(onPressed: () => _close(true), child: Text(skip)),
+      ],
+    );
+  }
+}

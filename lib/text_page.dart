@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'document_store.dart';
 import 'ocr.dart';
+import 'page_lines.dart';
 import 'share.dart';
+import 'word_file.dart';
 
 /// Shows the text of a scan, ready to select, copy or share.
 class TextPage extends StatefulWidget {
@@ -26,6 +28,7 @@ class TextPage extends StatefulWidget {
 
 class _TextPageState extends State<TextPage> {
   String? _text;
+  List<String> _pages = const [];
   int _done = 0;
   bool _failed = false;
   String? _problem;
@@ -41,9 +44,11 @@ class _TextPageState extends State<TextPage> {
       var pages = await widget.store.savedText(widget.document);
       if (pages == null) {
         pages = [];
+        final lines = <List<PageLine>>[];
         for (final path in widget.document.pagePaths) {
           final page = await widget.readPage(path);
           pages.add(page.text);
+          lines.add(page.lines);
           _problem ??= page.problem;
           // Stop when the user has left the screen.
           if (!mounted) return;
@@ -51,9 +56,10 @@ class _TextPageState extends State<TextPage> {
         }
         // Read again next time when a part of the reading did not work.
         if (_problem == null) {
-          await widget.store.saveText(widget.document, pages);
+          await widget.store.saveText(widget.document, pages, lines);
         }
       }
+      _pages = pages;
       final text = pages.where((page) => page.isNotEmpty).join('\n\n');
       if (mounted) setState(() => _text = text);
     } catch (error, stack) {
@@ -83,6 +89,15 @@ class _TextPageState extends State<TextPage> {
     }
   }
 
+  Future<void> _shareWord() async {
+    try {
+      await widget.sharing.word(widget.document, wordFile(_pages));
+    } catch (error, stack) {
+      debugPrint('Share failed: $error\n$stack');
+      _notify('Word belgesi paylaşılamadı.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final text = _text;
@@ -91,12 +106,18 @@ class _TextPageState extends State<TextPage> {
       appBar: AppBar(
         title: const Text('Metin'),
         actions: [
-          if (ready)
+          if (ready) ...[
+            IconButton(
+              onPressed: _shareWord,
+              tooltip: 'Word olarak paylaş',
+              icon: const Icon(Icons.description_outlined),
+            ),
             IconButton(
               onPressed: () => _share(text),
               tooltip: 'Metni paylaş',
               icon: const Icon(Icons.share_outlined),
             ),
+          ],
         ],
       ),
       floatingActionButton: ready

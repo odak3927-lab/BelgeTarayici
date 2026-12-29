@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:belge_tarayici/backup.dart';
 import 'package:belge_tarayici/card_page.dart';
 import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/main.dart';
+import 'package:belge_tarayici/page_lines.dart';
 import 'package:belge_tarayici/page_viewer.dart';
 import 'package:belge_tarayici/scanner.dart';
 import 'package:belge_tarayici/share.dart';
@@ -52,8 +54,20 @@ class FakeStore extends DocumentStore {
       savedText(document);
 
   @override
-  Future<void> saveText(ScannedDocument document, List<String> pages) async =>
-      texts[document.pdfPath] = [...pages];
+  Future<void> saveText(
+    ScannedDocument document,
+    List<String> pages, [
+    List<List<PageLine>>? lines,
+  ]) async {
+    texts[document.pdfPath] = [...pages];
+    if (lines != null) this.lines[document.pdfPath] = lines;
+  }
+
+  final lines = <String, List<List<PageLine>>>{};
+
+  @override
+  Future<List<List<PageLine>>?> savedLines(ScannedDocument document) async =>
+      lines[document.pdfPath];
 
   ScannedDocument _change(
     ScannedDocument old, {
@@ -133,8 +147,14 @@ class FakeSharing implements Sharing {
   final shared = <String>[];
 
   @override
-  Future<void> pdfs(List<ScannedDocument> documents) async =>
-      shared.add('pdf ${documents.map((d) => d.name).join(', ')}');
+  Future<void> pdfs(
+    List<ScannedDocument> documents, [
+    Future<Uint8List?> Function(ScannedDocument document)? make,
+  ]) async => shared.add('pdf ${documents.map((d) => d.name).join(', ')}');
+
+  @override
+  Future<void> word(ScannedDocument document, Uint8List file) async =>
+      shared.add('word ${document.name}');
 
   @override
   Future<void> images(ScannedDocument document) async =>
@@ -183,8 +203,10 @@ void main() {
   late FakeBackup backup;
   final readPages = <String>[];
   String? problem;
+  Completer<void>? reading;
 
   setUp(() {
+    reading = null;
     store = FakeStore();
     sharing = FakeSharing();
     backup = FakeBackup();
@@ -206,7 +228,12 @@ void main() {
         backup: backup,
         readPage: (path) async {
           readPages.add(path);
-          return (text: 'yazı $path', problem: problem);
+          await reading?.future;
+          return (
+            text: 'yazı $path',
+            lines: [PageLine('yazı $path', 0, 0, 90, 10)],
+            problem: problem,
+          );
         },
       ),
     );
@@ -708,5 +735,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Belgelerim'), findsOneWidget);
     expect(store.documents, hasLength(1));
+  });
+
+  testWidgets('reads a document before sharing it as PDF or Word', (
+    tester,
+  ) async {
+    await start(tester, twoPages);
+    reading = Completer();
+    await tester.tap(find.text('Tara'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Paylaş'));
+    await tester.pumpAndSettle();
+    expect(find.text('0 / 2 sayfa'), findsOneWidget);
+    await tester.tap(find.text('Vazgeç'));
+    await tester.pumpAndSettle();
+    expect(sharing.shared, isEmpty);
+
+    await tester.tap(find.byTooltip('Paylaş'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Beklemeden paylaş'));
+    // The reading ends while the dialog still fades out.
+    reading!.complete();
+    await tester.pumpAndSettle();
+    expect(sharing.shared, ['pdf Tarama 1']);
+    expect(find.byTooltip('Paylaş'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Word olarak paylaş'));
+    await tester.pumpAndSettle();
+    expect(sharing.shared.last, 'word Tarama 1');
+    expect(store.lines, hasLength(1));
+
+    // Nothing to wait for any more.
+    readPages.clear();
+    await tester.tap(find.byTooltip('Paylaş'));
+    await tester.pumpAndSettle();
+    expect(sharing.shared.last, 'pdf Tarama 1');
+    expect(readPages, isEmpty);
+
+    await tester.tap(find.text('Metne çevir'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Word olarak paylaş'));
+    await tester.pumpAndSettle();
+    expect(sharing.shared.last, 'word Tarama 1');
   });
 }

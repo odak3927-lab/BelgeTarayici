@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -21,13 +22,35 @@ Map<String, String> pdfNames(List<ScannedDocument> documents) {
   return names;
 }
 
+const _types = {
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
+  '.docx':
+      'application/vnd.openxmlformats-officedocument'
+      '.wordprocessingml.document',
+};
+
 /// Opens Android's share sheet.
 class Sharing {
   const Sharing();
 
   /// Every document as a PDF of its own, all in one go.
-  Future<void> pdfs(List<ScannedDocument> documents) =>
-      _files(pdfNames(documents));
+  ///
+  /// [make] may give a PDF to send in place of the saved one.
+  Future<void> pdfs(
+    List<ScannedDocument> documents, [
+    Future<Uint8List?> Function(ScannedDocument document)? make,
+  ]) {
+    final names = pdfNames(documents);
+    return _files(names, (path) async {
+      if (make == null) return null;
+      final document = documents.firstWhere((other) => other.pdfPath == path);
+      return make(document);
+    });
+  }
+
+  Future<void> word(ScannedDocument document, Uint8List file) =>
+      _files({'': shareName(document.name, '.docx')}, (_) async => file);
 
   /// Every page as a separate picture, for example a scanned photo.
   Future<void> images(ScannedDocument document) {
@@ -45,20 +68,25 @@ class Sharing {
       SharePlus.instance.share(ShareParams(text: text));
 
   /// Shares copies, so that the receiver sees the document's own name.
-  Future<void> _files(Map<String, String> names) async {
+  /// What [make] gives is sent instead of the file itself.
+  Future<void> _files(
+    Map<String, String> names, [
+    Future<Uint8List?> Function(String path)? make,
+  ]) async {
     final cache = await getTemporaryDirectory();
     final folder = Directory(p.join(cache.path, 'paylas'));
     if (await folder.exists()) await folder.delete(recursive: true);
     await folder.create(recursive: true);
     final files = <XFile>[];
     for (final MapEntry(key: path, value: name) in names.entries) {
-      final copy = await File(path).copy(p.join(folder.path, name));
-      files.add(
-        XFile(
-          copy.path,
-          mimeType: name.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg',
-        ),
-      );
+      final copy = p.join(folder.path, name);
+      final made = await make?.call(path);
+      if (made == null) {
+        await File(path).copy(copy);
+      } else {
+        await File(copy).writeAsBytes(made, flush: true);
+      }
+      files.add(XFile(copy, mimeType: _types[p.extension(name)]));
     }
     await SharePlus.instance.share(ShareParams(files: files));
   }

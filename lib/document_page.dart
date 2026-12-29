@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'document_store.dart';
+import 'export.dart';
 import 'ocr.dart';
 import 'page_viewer.dart';
 import 'share.dart';
@@ -72,7 +73,13 @@ class _DocumentPageState extends State<DocumentPage> {
         actions: [
           IconButton(
             onPressed: () => _guard(
-              () => widget.sharing.pdfs([_document]),
+              () => sharePdfs(
+                context,
+                [_document],
+                widget.store,
+                widget.sharing,
+                widget.readPage,
+              ),
               'Belge paylaşılamadı.',
             ),
             tooltip: 'Paylaş',
@@ -86,6 +93,19 @@ class _DocumentPageState extends State<DocumentPage> {
                   'Belge paylaşılamadı.',
                 ),
                 child: const Text('Resim olarak paylaş'),
+              ),
+              PopupMenuItem(
+                onTap: () => _guard(
+                  () => shareWord(
+                    context,
+                    _document,
+                    widget.store,
+                    widget.sharing,
+                    widget.readPage,
+                  ),
+                  'Word belgesi paylaşılamadı.',
+                ),
+                child: const Text('Word olarak paylaş'),
               ),
               if (_document.hasFixed)
                 PopupMenuItem(

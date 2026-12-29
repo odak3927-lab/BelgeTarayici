@@ -7,6 +7,7 @@ import 'backup.dart';
 import 'card_page.dart';
 import 'document_page.dart';
 import 'document_store.dart';
+import 'export.dart';
 import 'folder_dialogs.dart';
 import 'name_dialog.dart';
 import 'ocr.dart';
@@ -80,7 +81,7 @@ class _HomePageState extends State<HomePage> {
   final _unreadable = <String>{};
 
   /// The pages read so far of the document that is being read for the search.
-  var _partial = (path: '', pages: <String>[]);
+  var _partial = (path: '', pages: <PageText>[]);
   bool _reading = false;
 
   /// Whether another page of the app covers this one.
@@ -165,12 +166,16 @@ class _HomePageState extends State<HomePage> {
             );
             // It is worth another try after the next start.
             if (page.problem != null) _unreadable.add(path);
-            pages.add(page.text);
+            pages.add(page);
           }
           if (!_unreadable.contains(path)) {
-            await widget.store.saveText(document, pages);
+            await widget.store.saveText(
+              document,
+              [for (final page in pages) page.text],
+              [for (final page in pages) page.lines],
+            );
           }
-          _texts[path] = pages;
+          _texts[path] = [for (final page in pages) page.text];
         } catch (error) {
           debugPrint('Reading for the search failed: $error');
           _unreadable.add(path);
@@ -554,7 +559,13 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _share(List<ScannedDocument> documents) => _guard(
-    () => widget.sharing.pdfs(documents),
+    () => sharePdfs(
+      context,
+      documents,
+      widget.store,
+      widget.sharing,
+      widget.readPage,
+    ),
     documents.length == 1 ? 'Belge paylaşılamadı.' : 'Belgeler paylaşılamadı.',
   );
 

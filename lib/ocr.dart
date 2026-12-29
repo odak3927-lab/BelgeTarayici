@@ -4,12 +4,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
+import 'page_lines.dart';
 import 'text_layout.dart';
 import 'text_merge.dart';
 import 'turkish_words.dart';
 
-/// The text of a page. [problem] tells why the Turkish correction did not run.
-typedef PageText = ({String text, String? problem});
+/// The text of a page, as a whole and line by line. [problem] tells why the
+/// Turkish correction did not run.
+typedef PageText = ({String text, List<PageLine> lines, String? problem});
 
 /// Reads the text of one page image.
 typedef ReadPageFunction = Future<PageText> Function(String imagePath);
@@ -172,7 +174,41 @@ Future<PageText> _readPage(String imagePath) async {
         ends: ends[index],
       ),
   ], known: known);
-  return (text: repairQuestions(text), problem: problem);
+  return (
+    text: repairQuestions(text),
+    lines: [
+      for (final (index, line) in lines.indexed)
+        if (texts[index].trim().isNotEmpty)
+          PageLine(
+            texts[index].trim(),
+            lefts[index],
+            line.boundingBox.top,
+            rights[index],
+            line.boundingBox.bottom,
+            _wordPlaces(line, texts[index].trim(), lefts[index], rights[index]),
+          ),
+    ],
+    problem: problem,
+  );
+}
+
+/// Google's places of the words, if [text] still has the same words.
+List<({double left, double right})> _wordPlaces(
+  TextLine line,
+  String text,
+  double left,
+  double right,
+) {
+  final box = line.boundingBox;
+  if (text.split(' ').length != line.elements.length ||
+      left != box.left ||
+      right != box.right) {
+    return const [];
+  }
+  return [
+    for (final word in line.elements)
+      (left: word.boundingBox.left, right: word.boundingBox.right),
+  ];
 }
 
 /// Where the lines around [line] begin, or null when it begins there too. The

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:belge_tarayici/document_store.dart';
+import 'package:belge_tarayici/page_lines.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -97,7 +98,19 @@ void main() {
     await File(file('belge.metin11.txt')).writeAsString('on bir');
     expect(await store.savedText(document), isNull);
     expect(await store.searchText(document), ['on bir']);
-    await store.saveText(document, ['yeni', 'iki']);
+    await store.saveText(
+      document,
+      ['yeni', 'iki'],
+      [
+        [
+          const PageLine('yeni', 1, 2, 30, 14, [(left: 1, right: 30)]),
+        ],
+        [],
+      ],
+    );
+    final lines = (await store.savedLines(document))!;
+    expect(lines.map((page) => page.length), [1, 0]);
+    expect(lines.first.single.toJson(), ['yeni', 1, 2, 30, 14, 1, 30]);
     expect(await store.searchText(document), ['yeni', 'iki']);
   });
 

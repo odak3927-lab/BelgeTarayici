@@ -7,7 +7,8 @@ Android telefonlar için sade bir belge tarayıcı.
 - Taramadaki yazıyı telefonda, kopyalanabilir metne çevirir.
 - Kimlik ve benzeri kartların iki yüzünü gerçek boyutunda tek A4 sayfaya yerleştirir.
 - Galerideki resimleri de belgeye çevirir.
-- Birden çok sayfayı tek PDF'te toplar.
+- Birden çok sayfayı tek PDF'te toplar. PDF'in içinde arama yapılabilir, yazısı seçilip kopyalanabilir.
+- Taramadaki yazıyı Word belgesi olarak da verir.
 - Taramaları listeler, yeniden adlandırır, klasörlere ayırır, siler ve paylaşır.
 - Belgelerin adında ve içindeki yazıda arar, bulduğu sayfayı açar.
 - Bütün belgeleri tek dosyaya yedekler ve o dosyadan geri yükler.

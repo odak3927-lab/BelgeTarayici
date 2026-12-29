@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'document_fixer.dart';
+import 'page_lines.dart';
 
 /// A saved scan: one PDF plus a JPEG of every page.
 ///
@@ -167,12 +169,54 @@ class DocumentStore {
     return newest == null ? null : _split(await newest.readAsString());
   }
 
-  Future<void> saveText(ScannedDocument document, List<String> pages) async {
-    final file = _textFile(document);
+  /// Keeps the text of every page, and where its [lines] stand.
+  Future<void> saveText(
+    ScannedDocument document,
+    List<String> pages, [
+    List<List<PageLine>>? lines,
+  ]) async {
+    if (lines != null) {
+      await _replace(
+        _linesFile(document),
+        jsonEncode([
+          for (final page in lines) [for (final line in page) line.toJson()],
+        ]),
+      );
+    }
+    await _replace(_textFile(document), pages.join(_pageBreak));
+  }
+
+  Future<void> _replace(File file, String text) async {
     final temp = File('${file.path}.tmp');
-    await temp.writeAsString(pages.join(_pageBreak), flush: true);
+    await temp.writeAsString(text, flush: true);
     await temp.rename(file.path);
   }
+
+  /// The lines of every page of the version of [document] now shown. Null when
+  /// they were not kept, as before version 1.11.0.
+  Future<List<List<PageLine>>?> savedLines(ScannedDocument document) async {
+    final file = _linesFile(document);
+    if (!await file.exists()) return null;
+    try {
+      final pages = (jsonDecode(await file.readAsString()) as List<Object?>)
+          .cast<List<Object?>>();
+      if (pages.length != document.pagePaths.length) return null;
+      return [
+        for (final page in pages)
+          [
+            for (final line in page.cast<List<Object?>>())
+              PageLine.fromJson(line),
+          ],
+      ];
+    } catch (error) {
+      // They can be read from the pictures again.
+      debugPrint('Unreadable lines in ${file.path}: $error');
+      return null;
+    }
+  }
+
+  File _linesFile(ScannedDocument document) =>
+      File('${p.withoutExtension(document.pdfPath)}.satir$_textVersion.json');
 
   static const _pageBreak = '\f';
   static final _textName = RegExp(r'^(?:belge|duzgun)\.metin(\d+)\.txt$');
