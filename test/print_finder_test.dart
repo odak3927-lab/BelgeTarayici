@@ -8,6 +8,7 @@ import 'package:belge_tarayici/print_border.dart';
 import 'package:belge_tarayici/print_colour.dart';
 import 'package:belge_tarayici/print_finder.dart';
 import 'package:belge_tarayici/print_fixer.dart';
+import 'package:belge_tarayici/print_strip.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
@@ -363,6 +364,55 @@ void main() {
     }
     final own = placeOnPaper(700, 900, PrintSize.own);
     expect((own.width, own.height), (700, 900));
+  });
+
+  group('table left inside', () {
+    const width = 700, height = 1000, margin = 53;
+    final corners = [
+      img.Point(0, 0),
+      img.Point(width, 0),
+      img.Point(0, height),
+      img.Point(width, height),
+    ];
+    // Grain runs along the lower edge, the darkest line where it was cut.
+    List<img.Point> cut(int strip) {
+      final random = math.Random(5);
+      final grain = [
+        for (var y = 0; y < height + 2 * margin; y++)
+          14 * math.sin(y / 2.3) + 9 * math.sin(y / 5.1 + 1),
+      ];
+      grain.fillRange(margin + height - 2, margin + height + 2, -50);
+      final photo = img.Image(
+        width: width + 2 * margin,
+        height: height + 2 * margin,
+        numChannels: 4,
+      );
+      for (final p in photo) {
+        final x = p.x - margin, y = p.y - margin;
+        final noise = random.nextInt(9);
+        x >= 0 && y >= 0 && x < width && y < height - strip
+            ? p.setRgba(205 + noise, 198 + noise, 190 + noise, 255)
+            : p.setRgba(
+                165 + grain[p.y] + noise,
+                148 + grain[p.y] + noise,
+                122 + grain[p.y] + noise,
+                255,
+              );
+      }
+      return withoutTable(photo.toUint8List(), width, height, margin, corners);
+    }
+
+    test('is cut off', () {
+      for (final strip in [18, 40, 80]) {
+        final [a, _, c, d] = cut(strip);
+        expect(a.y, closeTo(0, .01));
+        for (final corner in [c, d]) {
+          expect(height - corner.y, closeTo(strip + 2, 8), reason: '$strip');
+        }
+      }
+    });
+
+    test('is not made up', () => expect(cut(0), same(corners)));
   });
 
   group('white border', () {

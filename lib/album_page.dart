@@ -677,6 +677,8 @@ class _AlbumPhotoPageState extends State<AlbumPhotoPage> {
                 ),
                 Expanded(
                   child: Center(
+                    // Otherwise the bar takes the whole screen.
+                    heightFactor: 1,
                     child: FilterChip(
                       label: const Text('Renkleri canlandır'),
                       selected: !_photo.plain,

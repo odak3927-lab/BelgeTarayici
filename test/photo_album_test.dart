@@ -473,6 +473,8 @@ void main() {
 
       await tester.tap(find.bySemanticsLabel('Fotoğraf 2'));
       await tester.pumpAndSettle();
+      // The photo has the screen, the buttons only its lower end.
+      expect(tester.getSize(find.byType(PageView)).height, greaterThan(400));
       await tester.tap(find.byTooltip('Sağa döndür'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Renkleri canlandır'));

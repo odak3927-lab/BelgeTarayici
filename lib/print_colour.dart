@@ -4,12 +4,13 @@ import 'dart:typed_data';
 import 'card_fixer.dart';
 
 /// Brings back the contrast and colours that an old print has lost, without
-/// making up any: every colour channel is only stretched and slightly bent.
+/// making up any: every colour channel is stretched and slightly bent, then pale
+/// colours are made somewhat stronger.
 ///
 /// The three lists give the new value for each old one. [tint] is how much of
 /// the colour of a black and white photo stays; 1 for photos in colour.
 class PrintColours {
-  const PrintColours(this.curves, this.tint);
+  const PrintColours(this.curves, this.tint, [this.livelier = 0]);
 
   /// Works out what [photo] needs.
   factory PrintColours.of(RawPicture photo) {
@@ -48,6 +49,8 @@ class PrintColours {
     // A dark photo may be meant dark, a pale one was not always pale.
     final black = math.min(8.0, low), white = math.max(246.0, high);
     final gain = math.min(2.4, (white - black) / (high - low));
+    // A photo that has not faded gets a little more life instead.
+    final fresh = (1 - (gain - 1) / .35).clamp(0.0, 1.0);
     // Where the gain is limited, the light parts stay light.
     final lows = <double>[], highs = <double>[];
     for (var c = 0; c < 3; c++) {
@@ -88,13 +91,19 @@ class PrintColours {
           final power = lift * cast;
           return Uint8List.fromList([
             for (var v = 0; v < 256; v++)
-              (math.pow(stretched(c, v.toDouble()) / 255, power) * 255)
+              (_deeper(
+                        math
+                            .pow(stretched(c, v.toDouble()) / 255, power)
+                            .toDouble(),
+                        fresh,
+                      ) *
+                      255)
                   .round()
                   .clamp(0, 255),
           ]);
         }(),
     ];
-    if (!isGrey) return PrintColours(curves, 1);
+    if (!isGrey) return PrintColours(curves, 1, (_livelier * fresh).round());
     // One curve for all, so that the tone of an old print does not break up.
     final grey = Uint8List.fromList([
       for (var v = 0; v < 256; v++)
@@ -108,6 +117,9 @@ class PrintColours {
   final List<Uint8List> curves;
   final double tint;
 
+  /// How much stronger pale colours get, in parts of 256.
+  final int livelier;
+
   static final _same = Uint8List.fromList([for (var v = 0; v < 256; v++) v]);
 
   Uint8List on(Uint8List rgba) {
@@ -115,9 +127,19 @@ class PrintColours {
     final out = Uint8List(rgba.length);
     if (tint == 1) {
       for (var i = 0; i < out.length; i += 4) {
-        out[i] = reds[rgba[i]];
-        out[i + 1] = greens[rgba[i + 1]];
-        out[i + 2] = blues[rgba[i + 2]];
+        final r = reds[rgba[i]], g = greens[rgba[i + 1]];
+        final b = blues[rgba[i + 2]];
+        // Pale colours get stronger, strong ones hardly.
+        final light = _light(r, g, b);
+        final int top = math.max(r, math.max(g, b));
+        final int bottom = math.min(r, math.min(g, b));
+        final range = top - bottom;
+        final more = 256 + ((255 - range) * livelier >> 8);
+        for (var c = 0; c < 3; c++) {
+          final old = c == 0 ? r : (c == 1 ? g : b);
+          final value = light + ((old - light) * more >> 8);
+          out[i + c] = value < 0 ? 0 : (value > 255 ? 255 : value);
+        }
         out[i + 3] = 255;
       }
       return out;
@@ -135,6 +157,13 @@ class PrintColours {
     return out;
   }
 }
+
+/// The most that pale colours get stronger, in parts of 256.
+const _livelier = 64;
+
+/// A little more contrast in the middle; black and white stay.
+double _deeper(double value, double much) =>
+    value - .028 * much * math.sin(2 * math.pi * value);
 
 int _light(int r, int g, int b) => (r * 77 + g * 150 + b * 29) >> 8;
 

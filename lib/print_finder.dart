@@ -496,6 +496,9 @@ const _long = 1000;
 /// for.
 const _outward = 45, _inward = 45, _margin = _outward + 8;
 
+/// How much of the table is around the photo in [printSurroundings].
+const printMargin = _margin;
+
 typedef PrintArea = ({List<img.Point> corners, int width, int height});
 
 (int, int) _unitSize(double ratio) => ratio >= 1
@@ -526,20 +529,22 @@ PrintArea printSurroundings(List<img.Point> corners, double ratio) {
 }
 
 /// Moves the rough [corners] to the edges of the photo that are seen in the
-/// [printSurroundings], given as red, green, blue and alpha.
+/// [printSurroundings], given as red, green, blue and alpha. They are looked
+/// for up to [reach] thousandths away.
 List<img.Point> exactPrint(
   Uint8List rgba,
   List<img.Point> corners,
-  double ratio,
-) {
+  double ratio, {
+  int reach = _outward,
+}) {
   final (wide, high) = _unitSize(ratio);
   final width = wide + 2 * _margin;
   int at(int x, int y) => ((y + _margin) * width + x + _margin) * 4;
   // Distance inwards at both ends of each side.
-  final top = _edge(rgba, wide, (a, d) => at(a, d));
-  final bottom = _edge(rgba, wide, (a, d) => at(a, high - 1 - d));
-  final left = _edge(rgba, high, (a, d) => at(d, a));
-  final right = _edge(rgba, high, (a, d) => at(wide - 1 - d, a));
+  final top = _edge(rgba, wide, (a, d) => at(a, d), reach);
+  final bottom = _edge(rgba, wide, (a, d) => at(a, high - 1 - d), reach);
+  final left = _edge(rgba, high, (a, d) => at(d, a), reach);
+  final right = _edge(rgba, high, (a, d) => at(wide - 1 - d, a), reach);
   final view = CardView(corners);
   // Slightly inside, because the edge of old paper is never quite straight.
   const inside = 2.5;
@@ -591,8 +596,8 @@ bool _isShadow(List<Float64List> colours, int i, int near, List<double> table) {
 /// The edge of the photo near one side: a sudden change of colour, with the
 /// table outside of it and something else inside. [at] gives the place of a
 /// pixel by its distance along and inwards from the rough side.
-_Side _edge(Uint8List rgba, int length, int Function(int, int) at) {
-  const samples = 64, near = 3;
+_Side _edge(Uint8List rgba, int length, int Function(int, int) at, int reach) {
+  const samples = 64, near = 3, wide = 11;
   const depths = _outward + _inward + 1;
   double part(int s) => .05 + .9 * s / (samples - 1);
   // How clearly each place is an edge, from 0 to 1.
@@ -628,7 +633,15 @@ _Side _edge(Uint8List rgba, int length, int Function(int, int) at) {
         }
 
         final inner = mean(i, i + near), outer = mean(i - near, i);
-        change = math.max(change, (inner - outer).abs());
+        // Grain is sudden too, but beside it the table is the same again.
+        final lasting =
+            (mean(i, math.min(colours[c].length, i + wide)) -
+                    mean(math.max(0, i - wide), i))
+                .abs();
+        change = math.max(
+          change,
+          math.min((inner - outer).abs(), lasting * 1.6),
+        );
         unlike = math.max(unlike, (inner - table[c]).abs());
       }
       clear[s][d] =
@@ -652,9 +665,9 @@ _Side _edge(Uint8List rgba, int length, int Function(int, int) at) {
 
   final all = <(double, double, double)>[];
   var best = 0.0;
-  for (var f = -_outward; f <= _inward; f += 2) {
-    final last = math.min(_inward, f + 24);
-    for (var t = math.max(-_outward, f - 24); t <= last; t += 2) {
+  for (var f = -reach; f <= reach; f += 2) {
+    final last = math.min(reach, f + 24);
+    for (var t = math.max(-reach, f - 24); t <= last; t += 2) {
       final found = seen(f.toDouble(), t.toDouble());
       best = math.max(best, found);
       all.add((f.toDouble(), t.toDouble(), found));

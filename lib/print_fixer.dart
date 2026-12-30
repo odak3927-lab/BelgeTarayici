@@ -12,6 +12,7 @@ import 'phone_images.dart';
 import 'print_border.dart';
 import 'print_colour.dart';
 import 'print_finder.dart';
+import 'print_strip.dart';
 
 /// How much of a photo may be cut off, both sides together, to bring it to the
 /// proportions of the others.
@@ -150,6 +151,44 @@ Future<({List<double> corners, bool sure})> _findSlowly(
   return found;
 }
 
+/// Looks once more whether there is still table inside of the [lines].
+Future<List<img.Point>> _withoutTable(
+  List<img.Point> lines,
+  int width,
+  int height,
+  Future<Uint8List> Function(List<img.Point>, int, int) flat,
+) async {
+  Future<({PrintArea area, double ratio, Uint8List seen})> around(
+    List<img.Point> corners,
+  ) async {
+    final ratio = trueRatio(corners, width, height);
+    final area = printSurroundings(corners, ratio);
+    final seen = await flat(area.corners, area.width, area.height);
+    return (area: area, ratio: ratio, seen: seen);
+  }
+
+  final (:area, ratio: _, :seen) = await around(lines);
+  final (wide, high) = (area.width, area.height);
+  final cut = await Isolate.run(
+    () => withoutTable(
+      seen,
+      wide - 2 * printMargin,
+      high - 2 * printMargin,
+      printMargin,
+      lines,
+    ),
+  );
+  var same = true;
+  for (var i = 0; i < 4; i++) {
+    if (cut[i].x != lines[i].x || cut[i].y != lines[i].y) same = false;
+  }
+  if (same) return lines;
+  final again = await around(cut);
+  final (pixels, ratio) = (again.seen, again.ratio);
+  // Not far, or the same line in the wood would be found again.
+  return Isolate.run(() => exactPrint(pixels, cut, ratio, reach: 14));
+}
+
 Future<({List<double> corners, bool sure})> _findPrint({
   required int width,
   required int height,
@@ -167,7 +206,8 @@ Future<({List<double> corners, bool sure})> _findPrint({
   final ratio = trueRatio(rough, width, height);
   final around = printSurroundings(rough, ratio);
   final seen = await flat(around.corners, around.width, around.height);
-  final edges = await Isolate.run(() => exactPrint(seen, rough, ratio));
+  final lines = await Isolate.run(() => exactPrint(seen, rough, ratio));
+  final edges = await _withoutTable(lines, width, height, flat);
   // Only the photo is wanted, not the white paper around it.
   final view = borderView(trueRatio(edges, width, height));
   final paper = await flat(edges, view.width, view.height);
