@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'album_page.dart';
 import 'arrange_page.dart';
 import 'backup.dart';
 import 'card_page.dart';
@@ -11,8 +12,10 @@ import 'document_page.dart';
 import 'document_store.dart';
 import 'export.dart';
 import 'folder_dialogs.dart';
+import 'gallery.dart';
 import 'name_dialog.dart';
 import 'ocr.dart';
+import 'photo_album.dart';
 import 'scanner.dart';
 import 'share.dart';
 import 'text_page.dart';
@@ -28,6 +31,7 @@ enum _FolderAction { rename, dissolve }
 enum _Tool {
   scan('Tara', Icons.document_scanner_outlined),
   card('Kimlik', Icons.badge_outlined),
+  photo('Fotoğraf', Icons.photo_camera_back_outlined),
   text('Metin', Icons.text_snippet_outlined),
   gallery('Galeri', Icons.photo_library_outlined);
 
@@ -47,6 +51,8 @@ class HomePage extends StatefulWidget {
     required this.sharing,
     required this.readPage,
     required this.backup,
+    required this.gallery,
+    required this.takePhotos,
   });
 
   final String version;
@@ -56,6 +62,8 @@ class HomePage extends StatefulWidget {
   final Sharing sharing;
   final ReadPageFunction readPage;
   final Backup backup;
+  final Gallery gallery;
+  final TakePhotosFunction takePhotos;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -124,6 +132,11 @@ class _HomePageState extends State<HomePage> {
     for (final document in documents) {
       final path = document.directory.path;
       if (_texts.containsKey(path)) continue;
+      // Nothing to read in photos; only their album's name counts.
+      if (document.isAlbum) {
+        _texts[path] = const [];
+        continue;
+      }
       final text = await widget.store.searchText(document);
       if (text != null) _texts[path] = text;
     }
@@ -267,14 +280,41 @@ class _HomePageState extends State<HomePage> {
     return front;
   }
 
+  /// Asks for a new album and opens the camera for it.
+  Future<void> _startAlbum() async {
+    final wish = await showDialog<NewAlbum>(
+      context: context,
+      builder: (_) =>
+          NewAlbumDialog(name: defaultName(DateTime.now(), 'Fotoğraflar')),
+    );
+    if (wish == null || !mounted) return;
+    _covered = true;
+    final album = await widget.takePhotos(
+      context,
+      widget.store,
+      () => widget.store.createAlbum(
+        name: wish.name,
+        album: PhotoAlbum(size: wish.size, year: wish.year),
+        folder: _folder,
+      ),
+    );
+    _covered = false;
+    await _guard(_reload, 'Taramalar okunamadı.');
+    if (album != null && album.pagePaths.isNotEmpty && mounted) {
+      await _open(album);
+    }
+  }
+
   Future<void> _start(_Tool tool) async {
     if (_scanning) return;
+    if (tool == _Tool.photo) return _startAlbum();
     setState(() => _scanning = true);
     try {
       final result = await switch (tool) {
         _Tool.scan || _Tool.text => _capture(ScanKind.document),
         _Tool.card => _captureCard(),
         _Tool.gallery => _capture(ScanKind.gallery),
+        _Tool.photo => throw StateError('Has a way of its own'),
       };
       if (result == null) return;
       final card = tool == _Tool.card;
@@ -430,14 +470,22 @@ class _HomePageState extends State<HomePage> {
     String search = '',
   }) => _show(
     document,
-    DocumentPage(
-      document: document,
-      store: widget.store,
-      sharing: widget.sharing,
-      readPage: widget.readPage,
-      startPage: startPage,
-      search: search,
-    ),
+    document.isAlbum
+        ? AlbumPage(
+            document: document,
+            store: widget.store,
+            sharing: widget.sharing,
+            gallery: widget.gallery,
+            takePhotos: widget.takePhotos,
+          )
+        : DocumentPage(
+            document: document,
+            store: widget.store,
+            sharing: widget.sharing,
+            readPage: widget.readPage,
+            startPage: startPage,
+            search: search,
+          ),
   );
 
   Future<void> _openText(ScannedDocument document) => _show(
@@ -619,13 +667,20 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _share(List<ScannedDocument> documents) => _guard(
-    () => sharePdfs(
-      context,
-      documents,
-      widget.store,
-      widget.sharing,
-      widget.readPage,
-    ),
+    () async {
+      final albums = documents.where((document) => document.isAlbum).length;
+      if (albums > 0 && documents.length > 1) {
+        return _notify('Fotoğraf albümleri tek tek paylaşılır.');
+      }
+      if (albums > 0) return widget.sharing.images(documents.single);
+      await sharePdfs(
+        context,
+        documents,
+        widget.store,
+        widget.sharing,
+        widget.readPage,
+      );
+    },
     documents.length == 1 ? 'Belge paylaşılamadı.' : 'Belgeler paylaşılamadı.',
   );
 
@@ -682,6 +737,7 @@ class _HomePageState extends State<HomePage> {
     };
     // In the order in which they were ticked.
     final chosen = [for (final path in _chosen!) ?byPath[path]];
+    final hasAlbum = chosen.any((document) => document.isAlbum);
     return AppBar(
       leading: IconButton(
         onPressed: () => setState(() => _chosen = null),
@@ -719,11 +775,12 @@ class _HomePageState extends State<HomePage> {
               child: const Text('Klasöre taşı'),
             ),
             PopupMenuItem(
-              enabled: chosen.length > 1,
+              enabled: chosen.length > 1 && !hasAlbum,
               onTap: () => _merge(chosen),
               child: const Text('Tek belgede birleştir'),
             ),
             PopupMenuItem(
+              enabled: !hasAlbum,
               onTap: () => _makeTable(chosen),
               child: const Text('Fişleri tabloya aktar'),
             ),
@@ -957,7 +1014,7 @@ class _HomePageState extends State<HomePage> {
     final folder = _folder == null || words.isNotEmpty ? document.folder : null;
     final details = [
       formatDate(document.createdAt),
-      '${document.pagePaths.length} sayfa',
+      '${document.pagePaths.length} ${document.isAlbum ? 'fotoğraf' : 'sayfa'}',
       ?folder,
     ].join(' · ');
     return ListTile(
@@ -989,15 +1046,25 @@ class _HomePageState extends State<HomePage> {
             )
           : PopupMenuButton<_Action>(
               onSelected: (action) => _run(action, document),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: _Action.text, child: Text('Metne çevir')),
-                PopupMenuItem(value: _Action.share, child: Text('Paylaş')),
-                PopupMenuItem(value: _Action.move, child: Text('Klasöre taşı')),
-                PopupMenuItem(
+              itemBuilder: (_) => [
+                if (!document.isAlbum)
+                  const PopupMenuItem(
+                    value: _Action.text,
+                    child: Text('Metne çevir'),
+                  ),
+                const PopupMenuItem(
+                  value: _Action.share,
+                  child: Text('Paylaş'),
+                ),
+                const PopupMenuItem(
+                  value: _Action.move,
+                  child: Text('Klasöre taşı'),
+                ),
+                const PopupMenuItem(
                   value: _Action.rename,
                   child: Text('Yeniden adlandır'),
                 ),
-                PopupMenuItem(value: _Action.delete, child: Text('Sil')),
+                const PopupMenuItem(value: _Action.delete, child: Text('Sil')),
               ],
             ),
     );

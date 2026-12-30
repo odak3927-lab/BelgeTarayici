@@ -27,9 +27,9 @@ class PhoneImages {
 
     /**
      * Opens a photo, upright, and returns its size and a small grey copy in which
-     * the height of the photo is [smallHeight] pixels.
+     * the height of the photo is [smallHeight] pixels; with [colour] also in colour.
      */
-    fun open(path: String, smallHeight: Int): Map<String, Any> {
+    fun open(path: String, smallHeight: Int, colour: Boolean): Map<String, Any?> {
         val photo = upright(path)
         // Halved step by step, so that every pixel counts.
         var small = photo
@@ -58,6 +58,7 @@ class PhoneImages {
             "smallWidth" to exact.width,
             "smallHeight" to exact.height,
             "grey" to grey,
+            "rgba" to if (colour) bytes(exact) else null,
         )
     }
 

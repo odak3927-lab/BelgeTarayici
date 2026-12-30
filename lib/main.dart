@@ -4,9 +4,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'album_page.dart';
 import 'backup.dart';
 import 'card_page.dart';
 import 'document_store.dart';
+import 'gallery.dart';
 import 'home_page.dart';
 import 'ocr.dart';
 import 'scanner.dart';
@@ -29,7 +31,7 @@ Future<void> main() async {
 
 /// Shown on the home screen, so that it is clear which version is installed.
 /// Must match pubspec.yaml; a test checks it.
-const appVersion = '1.13.0';
+const appVersion = '1.14.0';
 
 class BelgeTarayiciApp extends StatelessWidget {
   const BelgeTarayiciApp({
@@ -40,6 +42,8 @@ class BelgeTarayiciApp extends StatelessWidget {
     required this.sharing,
     required this.readPage,
     required this.backup,
+    this.gallery = const Gallery(),
+    this.takePhotos = takePhotosOnPhone,
   });
 
   final DocumentStore store;
@@ -48,6 +52,8 @@ class BelgeTarayiciApp extends StatelessWidget {
   final Sharing sharing;
   final ReadPageFunction readPage;
   final Backup backup;
+  final Gallery gallery;
+  final TakePhotosFunction takePhotos;
 
   @override
   Widget build(BuildContext context) {
@@ -73,6 +79,8 @@ class BelgeTarayiciApp extends StatelessWidget {
         sharing: sharing,
         readPage: readPage,
         backup: backup,
+        gallery: gallery,
+        takePhotos: takePhotos,
       ),
     );
   }

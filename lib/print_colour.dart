@@ -1,0 +1,184 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'card_fixer.dart';
+
+/// Brings back the contrast and colours that an old print has lost, without
+/// making up any: every colour channel is only stretched and slightly bent.
+///
+/// The three lists give the new value for each old one. [tint] is how much of
+/// the colour of a black and white photo stays; 1 for photos in colour.
+class PrintColours {
+  const PrintColours(this.curves, this.tint);
+
+  /// Works out what [photo] needs.
+  factory PrintColours.of(RawPicture photo) {
+    final (:width, :height, :rgba) = photo;
+    // Without the border of the paper, which says nothing about the picture.
+    final left = width * 7 ~/ 100, top = height * 7 ~/ 100;
+    final step = math.max(1, math.sqrt(width * height / 160000).round());
+    final counts = [for (var c = 0; c < 4; c++) Int32List(256)];
+    final reds = <int>[], greens = <int>[], blues = <int>[];
+    for (var y = top; y < height - top; y += step) {
+      for (var x = left; x < width - left; x += step) {
+        final i = (y * width + x) * 4;
+        final r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+        counts[0][r]++;
+        counts[1][g]++;
+        counts[2][b]++;
+        counts[3][_light(r, g, b)]++;
+        reds.add(r);
+        greens.add(g);
+        blues.add(b);
+      }
+    }
+    final total = reds.length;
+    if (total == 0) return PrintColours(List.filled(3, _same), 1);
+    int part(Int32List counts, double share) {
+      var value = 0;
+      for (var seen = counts[0]; seen < total * share && value < 255;) {
+        seen += counts[++value];
+      }
+      return value;
+    }
+
+    final (:tint, plain: isGrey) = _tintOf(reds, greens, blues);
+    final low = part(counts[3], .004).toDouble();
+    final high = math.max(low + 20, part(counts[3], .996).toDouble());
+    // A dark photo may be meant dark, a pale one was not always pale.
+    final black = math.min(8.0, low), white = math.max(246.0, high);
+    final gain = math.min(2.4, (white - black) / (high - low));
+    // Where the gain is limited, the light parts stay light.
+    final lows = <double>[], highs = <double>[];
+    for (var c = 0; c < 3; c++) {
+      // A lamp or faded ink shifts the ends of one colour. Halfway for what may
+      // be the real colour of the scene.
+      const own = .7;
+      final cLow = part(counts[c], .004), cHigh = part(counts[c], .996);
+      lows.add(low + (cLow - low) * own);
+      final top = high + (cHigh - high) * own;
+      final cGain = ((white - black) / math.max(12, top - lows[c])).clamp(
+        gain / 1.25,
+        gain * 1.25,
+      );
+      highs.add(lows[c] + (white - black) / cGain);
+    }
+    double stretched(int c, double value) =>
+        ((value - lows[c]) / (highs[c] - lows[c]) * (white - black) + black)
+            .clamp(0, 255);
+
+    // The middle: not too dark, and without the cast that is left.
+    final middles = [
+      for (var c = 0; c < 3; c++) stretched(c, part(counts[c], .5).toDouble()),
+    ];
+    final middle = math.max(1, middles.reduce((a, b) => a + b) / 3);
+    double bend(double from, double to, double most) =>
+        (math.log(to.clamp(20, 235) / 255) /
+                math.log(from.clamp(20, 235) / 255))
+            .clamp(1 / most, most);
+    final lift = bend(middle.toDouble(), middle + (118 - middle) * .3, 1.18);
+    final curves = [
+      for (var c = 0; c < 3; c++)
+        () {
+          final cast = bend(
+            middles[c],
+            middles[c] + (middle - middles[c]) * .25,
+            1.12,
+          );
+          final power = lift * cast;
+          return Uint8List.fromList([
+            for (var v = 0; v < 256; v++)
+              (math.pow(stretched(c, v.toDouble()) / 255, power) * 255)
+                  .round()
+                  .clamp(0, 255),
+          ]);
+        }(),
+    ];
+    if (!isGrey) return PrintColours(curves, 1);
+    // One curve for all, so that the tone of an old print does not break up.
+    final grey = Uint8List.fromList([
+      for (var v = 0; v < 256; v++)
+        (math.pow((((v - low) * gain + black) / 255).clamp(0.0, 1.0), lift) *
+                255)
+            .round(),
+    ]);
+    return PrintColours([grey, grey, grey], tint);
+  }
+
+  final List<Uint8List> curves;
+  final double tint;
+
+  static final _same = Uint8List.fromList([for (var v = 0; v < 256; v++) v]);
+
+  Uint8List on(Uint8List rgba) {
+    final [reds, greens, blues] = curves;
+    final out = Uint8List(rgba.length);
+    if (tint == 1) {
+      for (var i = 0; i < out.length; i += 4) {
+        out[i] = reds[rgba[i]];
+        out[i + 1] = greens[rgba[i + 1]];
+        out[i + 2] = blues[rgba[i + 2]];
+        out[i + 3] = 255;
+      }
+      return out;
+    }
+    final keep = (tint * 256).round();
+    for (var i = 0; i < out.length; i += 4) {
+      final r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+      final light = _light(r, g, b), now = greens[light];
+      for (var c = 0; c < 3; c++) {
+        final value = now + ((rgba[i + c] - light) * keep >> 8);
+        out[i + c] = value < 0 ? 0 : (value > 255 ? 255 : value);
+      }
+      out[i + 3] = 255;
+    }
+    return out;
+  }
+}
+
+int _light(int r, int g, int b) => (r * 77 + g * 150 + b * 29) >> 8;
+
+/// Whether a photo is black and white, however yellow it has become, and how
+/// much of that tone to keep. A slight one comes from the lamp, a strong one is
+/// the brown of a sepia print.
+({double tint, bool plain}) _tintOf(List<int> r, List<int> g, List<int> b) {
+  // The colour of each brightness; in a black and white print, all places of
+  // one brightness have the same.
+  const steps = 16;
+  final sums = [for (var k = 0; k < 3; k++) Float64List(steps)];
+  final squares = [for (var k = 0; k < 2; k++) Float64List(steps)];
+  for (var i = 0; i < r.length; i++) {
+    final step = _light(r[i], g[i], b[i]) * steps ~/ 256;
+    final warm = r[i] - b[i], pink = r[i] + b[i] - 2 * g[i];
+    sums[0][step] += warm;
+    sums[1][step] += pink;
+    sums[2][step]++;
+    squares[0][step] += warm * warm;
+    squares[1][step] += pink * pink;
+  }
+  var apart = 0.0, strength = 0.0, pinkness = 0.0;
+  for (var step = 0; step < steps; step++) {
+    final count = sums[2][step];
+    if (count == 0) continue;
+    for (var k = 0; k < 2; k++) {
+      final mean = sums[k][step] / count;
+      apart += squares[k][step] - mean * mean * count;
+      if (k == 0) {
+        strength += mean.abs() * count;
+      } else {
+        pinkness += mean.abs() * count;
+      }
+    }
+  }
+  apart = math.sqrt(apart / r.length);
+  strength /= r.length;
+  pinkness /= r.length;
+  if (apart > 9) return (tint: 1, plain: false);
+  return (
+    // Pink and green come from faded paper, never from the print itself.
+    tint: strength < 1 || pinkness > strength * .4
+        ? 0
+        : math.max(0, strength - 28) / strength,
+    plain: true,
+  );
+}

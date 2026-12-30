@@ -729,6 +729,13 @@ class CardView {
 
   final double _x, _y, _ux, _uy, _vx, _vy, _g, _h;
 
+  /// How long both sides are in space, compared with each other. The corners
+  /// must be given from the middle of the photo, in parts of the focal length.
+  ({double across, double down}) get sides => (
+    across: math.sqrt(_ux * _ux + _uy * _uy + _g * _g),
+    down: math.sqrt(_vx * _vx + _vy * _vy + _h * _h),
+  );
+
   /// [u] goes from the left to the right side of the card, [v] from the top to
   /// the bottom; both from 0 to 1.
   ({double x, double y}) at(double u, double v) {

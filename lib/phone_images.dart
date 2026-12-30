@@ -13,15 +13,17 @@ typedef PlacedPicture = ({RawPicture picture, int left, int top});
 
 /// A photo that Android keeps open while the card is looked for.
 class PhonePhoto {
-  PhonePhoto._(this._id, this.width, this.height, this.small);
+  PhonePhoto._(this._id, this.width, this.height, this.small, this.colours);
 
   static Future<PhonePhoto> open(
     String path, {
     required int smallHeight,
+    bool colour = false,
   }) async {
     final answer = (await _channel.invokeMapMethod<String, Object?>('open', {
       'path': path,
       'smallHeight': smallHeight,
+      'colour': colour,
     }))!;
     return PhonePhoto._(
       answer['id']! as int,
@@ -32,6 +34,7 @@ class PhonePhoto {
         answer['smallWidth']! as int,
         answer['smallHeight']! as int,
       ),
+      answer['rgba'] as Uint8List?,
     );
   }
 
@@ -40,6 +43,9 @@ class PhonePhoto {
 
   /// The whole photo, small and grey.
   final GreyImage small;
+
+  /// The same in red, green, blue and alpha, if asked for.
+  final Uint8List? colours;
 
   /// The red, green, blue and alpha of the area between four corners.
   Future<Uint8List> flat(
