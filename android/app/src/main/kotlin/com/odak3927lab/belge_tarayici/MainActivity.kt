@@ -1,7 +1,9 @@
 package com.odak3927lab.belge_tarayici
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.view.WindowManager
@@ -21,6 +23,9 @@ class MainActivity : FlutterActivity() {
 
     /** What to do with the file that the user is choosing; null when they back out. */
     private var onFile: ((Uri?) -> Unit)? = null
+
+    /** What to do once the user has allowed writing to the gallery, or not. */
+    private var onPermission: ((Boolean) -> Unit)? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -72,6 +77,29 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "belge_tarayici/gallery")
+            .setMethodCallHandler { call, result ->
+                when {
+                    call.method != "save" -> result.notImplemented()
+                    !GalleryFile.needsPermission || mayWrite() -> saveInGallery(call, result)
+                    onPermission != null -> result.error("gallery", "busy", null)
+                    else -> {
+                        onPermission = { allowed ->
+                            if (allowed) saveInGallery(call, result) else result.error("denied", null, null)
+                        }
+                        requestPermissions(arrayOf(WRITE), ALLOW_WRITING)
+                    }
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "belge_tarayici/screen")
+            .setMethodCallHandler { call, result ->
+                if (call.arguments == true) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                result.success(null)
+            }
         val images = PhoneImages()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "belge_tarayici/images")
             .setMethodCallHandler { call, result ->
@@ -84,6 +112,32 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+    }
+
+    private fun mayWrite() = checkSelfPermission(WRITE) == PackageManager.PERMISSION_GRANTED
+
+    private fun saveInGallery(call: MethodCall, result: MethodChannel.Result) = imageWorkers.execute {
+        try {
+            val place = GalleryFile.save(
+                applicationContext,
+                File(call.argument<String>("path")!!),
+                call.argument("album")!!,
+                call.argument("name")!!,
+                call.argument("instead"),
+            )
+            runOnUiThread { result.success(place) }
+        } catch (error: Throwable) {
+            runOnUiThread { result.error("gallery", error.toString(), null) }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
+        if (requestCode != ALLOW_WRITING) {
+            return super.onRequestPermissionsResult(requestCode, permissions, results)
+        }
+        val waiting = onPermission
+        onPermission = null
+        waiting?.invoke(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
     }
 
     /** Answers with false when no file was chosen, or true after [work] is done. */
@@ -143,7 +197,11 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun answer(images: PhoneImages, call: MethodCall): Any? = when (call.method) {
-        "open" -> images.open(call.argument("path")!!, call.argument("smallHeight")!!)
+        "open" -> images.open(
+            call.argument("path")!!,
+            call.argument("smallHeight")!!,
+            call.argument("colour") ?: false,
+        )
         "flat" -> images.flat(
             call.argument("id")!!,
             call.argument("corners")!!,
@@ -157,6 +215,10 @@ class MainActivity : FlutterActivity() {
             call.argument("width")!!,
             call.argument("height")!!,
         )
+        "save" -> {
+            images.save(call.argument("id")!!, call.argument("path")!!, call.argument("quality")!!)
+            null
+        }
         "write" -> {
             images.write(call.argument("picture")!!, call.argument("path")!!)
             null
@@ -187,5 +249,7 @@ class MainActivity : FlutterActivity() {
     private companion object {
         /** Unlike any number that the libraries use. */
         const val CHOOSE_FILE = 0x4245
+        const val ALLOW_WRITING = 0x4246
+        const val WRITE = Manifest.permission.WRITE_EXTERNAL_STORAGE
     }
 }

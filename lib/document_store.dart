@@ -7,6 +7,8 @@ import 'package:path/path.dart' as p;
 
 import 'document_fixer.dart';
 import 'page_lines.dart';
+import 'photo_album.dart';
+import 'print_fixer.dart';
 import 'receipt.dart';
 import 'searchable_pdf.dart';
 import 'signature.dart';
@@ -24,6 +26,7 @@ class ScannedDocument {
     this.hasFixed = false,
     this.showsOriginal = false,
     this.folder,
+    this.album,
   });
 
   final Directory directory;
@@ -35,6 +38,17 @@ class ScannedDocument {
 
   /// The name of the folder the user has put it in.
   final String? folder;
+
+  /// Set when the pages are printed photos. There is no PDF then.
+  final PhotoAlbum? album;
+
+  bool get isAlbum => album != null;
+
+  String originalOf(AlbumPhoto photo) =>
+      p.join(directory.path, photo.originalName);
+
+  String finishedOf(AlbumPhoto photo) =>
+      p.join(directory.path, photo.finishedName);
 
   String get pdfPath => pdfPathIn(directory);
 
@@ -54,6 +68,7 @@ class ScannedDocument {
     hasFixed: hasFixed,
     showsOriginal: showsOriginal,
     folder: folder,
+    album: album,
   );
 }
 
@@ -62,7 +77,12 @@ typedef PageRef = ({ScannedDocument document, int page});
 
 /// Keeps scans in the app's private storage, one folder per document.
 class DocumentStore {
-  DocumentStore(this.root, {this.fix = fixPages, this.layOut = layOutCard});
+  DocumentStore(
+    this.root, {
+    this.fix = fixPages,
+    this.layOut = layOutCard,
+    this.finish = finishPrint,
+  });
 
   static const pdfFileName = 'belge.pdf';
   static const fixedPdfFileName = 'duzgun.pdf';
@@ -75,6 +95,7 @@ class DocumentStore {
   final Directory root;
   final Future<FixedPages?> Function(List<String> paths) fix;
   final Future<FixedPages> Function(List<String> paths) layOut;
+  final FinishPrintFunction finish;
 
   Future<List<ScannedDocument>> list() async {
     if (!await root.exists()) return [];
@@ -350,6 +371,145 @@ class DocumentStore {
     }
   }
 
+  /// Makes an empty album for printed photos.
+  Future<ScannedDocument> createAlbum({
+    required String name,
+    required PhotoAlbum album,
+    String? folder,
+    DateTime? now,
+  }) async {
+    final createdAt = now ?? DateTime.now();
+    final directory = Directory(
+      p.join(root.path, '${createdAt.microsecondsSinceEpoch}'),
+    );
+    await directory.create(recursive: true);
+    await _writeMeta(directory, name, createdAt, false, folder, album);
+    return (await _read(directory))!;
+  }
+
+  /// Adds the photo at [original], a temporary file. It is safe on the phone
+  /// once this is done, so that a long series cannot get lost.
+  /// The photo lies between [corners] in it, or fills it without them.
+  Future<ScannedDocument> addPhoto(
+    ScannedDocument document,
+    String original, {
+    List<double>? corners,
+    bool sure = true,
+  }) => _changeAlbum(document, (now) async {
+    final album = now.album!;
+    final photo = AlbumPhoto(id: album.last + 1, corners: corners, sure: sure);
+    await File(original).copy(now.originalOf(photo));
+    await finish(
+      now.originalOf(photo),
+      album.wishFor(photo),
+      now.finishedOf(photo),
+    );
+    return album.copyWith(last: photo.id, photos: [...album.photos, photo]);
+  });
+
+  /// Turns [photo], switches the renewed colours on and off, or cuts it out
+  /// between other [corners].
+  Future<ScannedDocument> changePhoto(
+    ScannedDocument document,
+    AlbumPhoto photo, {
+    int? turns,
+    bool? plain,
+    List<double>? corners,
+  }) => _changeAlbum(document, (now) async {
+    final album = now.album!;
+    final changed = photo.changed(turns: turns, plain: plain, corners: corners);
+    await finish(
+      now.originalOf(photo),
+      album.wishFor(changed),
+      now.finishedOf(changed),
+    );
+    return album.withPhoto(changed);
+  });
+
+  /// Brings all photos of an album to another size.
+  Future<ScannedDocument> resizeAlbum(
+    ScannedDocument document,
+    PrintSize size, {
+    void Function(int done)? onDone,
+  }) => _changeAlbum(document, (now) async {
+    final album = now.album!.copyWith(size: size);
+    final photos = <AlbumPhoto>[];
+    for (final old in album.photos) {
+      final photo = old.changed();
+      await finish(
+        now.originalOf(photo),
+        album.wishFor(photo),
+        now.finishedOf(photo),
+      );
+      photos.add(photo);
+      onDone?.call(photos.length);
+    }
+    return album.copyWith(photos: photos);
+  });
+
+  Future<ScannedDocument> removePhoto(
+    ScannedDocument document,
+    AlbumPhoto photo,
+  ) => _changeAlbum(document, (now) async {
+    final album = now.album!;
+    return album.copyWith(
+      photos: [
+        for (final other in album.photos)
+          if (other.id != photo.id) other,
+      ],
+    );
+  });
+
+  /// Remembers where the gallery keeps [photo].
+  Future<ScannedDocument> noteInGallery(
+    ScannedDocument document,
+    AlbumPhoto photo,
+    String place,
+  ) => _changeAlbum(
+    document,
+    (now) async => now.album!.withPhoto(photo.savedAt(place)),
+  );
+
+  Future<void> _albumWork = Future.value();
+
+  /// One change after the other, each on what the last one has left. Files that
+  /// no photo needs any more go last, when the new state is safe.
+  Future<ScannedDocument> _changeAlbum(
+    ScannedDocument document,
+    Future<PhotoAlbum> Function(ScannedDocument now) change,
+  ) {
+    final work = _albumWork.then((_) async {
+      final now = (await _read(document.directory))!;
+      final album = await change(now);
+      await _writeMeta(
+        now.directory,
+        now.name,
+        now.createdAt,
+        false,
+        now.folder,
+        album,
+      );
+      final changed = (await _read(now.directory))!;
+      final needed = {
+        for (final photo in album.photos) ...[
+          photo.originalName,
+          photo.finishedName,
+        ],
+      };
+      await for (final file in now.directory.list()) {
+        final name = p.basename(file.path);
+        if (_photoName.hasMatch(name) && !needed.contains(name)) {
+          await file.delete();
+        }
+      }
+      return changed;
+    });
+    _albumWork = work.then((_) {}, onError: (_) {});
+    return work;
+  }
+
+  static final _photoName = RegExp(r'^(foto|hazir)_\d+(_\d+)?\.jpg(\.tmp)?$');
+
   /// How many pixels the picture of a page has, or null when it is unreadable.
   Future<Size?> pageSize(String path) async {
     try {
@@ -521,6 +681,7 @@ class DocumentStore {
     document.createdAt,
     document.showsOriginal,
     document.folder,
+    document.album,
   );
 
   /// Puts [document] into the folder of that name, or into none.
@@ -530,6 +691,7 @@ class DocumentStore {
     document.createdAt,
     document.showsOriginal,
     folder,
+    document.album,
   );
 
   Future<void> delete(ScannedDocument document) =>
@@ -586,8 +748,9 @@ class DocumentStore {
     String name,
     DateTime createdAt,
     bool showsOriginal,
-    String? folder,
-  ) async {
+    String? folder, [
+    PhotoAlbum? album,
+  ]) async {
     final target = p.join(dir.path, _metaFileName);
     final temp = File('$target.tmp');
     await temp.writeAsString(
@@ -596,15 +759,40 @@ class DocumentStore {
         'createdAt': createdAt.toIso8601String(),
         'showsOriginal': showsOriginal,
         'folder': ?folder,
+        'album': ?album?.toJson(),
       }),
       flush: true,
     );
     await temp.rename(target);
   }
 
+  Future<ScannedDocument?> _readAlbum(Directory dir) async {
+    try {
+      final meta = jsonDecode(
+        await File(p.join(dir.path, _metaFileName)).readAsString(),
+      );
+      final album = PhotoAlbum.fromJson(meta['album'] as Map<String, Object?>);
+      return ScannedDocument(
+        directory: dir,
+        name: meta['name'] as String,
+        createdAt: DateTime.parse(meta['createdAt'] as String),
+        folder: meta['folder'] as String?,
+        album: album,
+        pagePaths: [
+          for (final photo in album.photos)
+            p.join(dir.path, photo.finishedName),
+        ],
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// With [original], one version whatever the user has chosen.
   Future<ScannedDocument?> _read(Directory dir, {bool? original}) async {
-    if (!await File(p.join(dir.path, pdfFileName)).exists()) return null;
+    if (!await File(p.join(dir.path, pdfFileName)).exists()) {
+      return _readAlbum(dir);
+    }
 
     // A scan with unreadable details is still shown, so it is never lost.
     final id = int.tryParse(p.basename(dir.path));

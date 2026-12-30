@@ -7,7 +7,7 @@ import 'card_fixer.dart';
 
 /// An upright grey picture from the camera.
 class GreyImage {
-  GreyImage(this.bytes, this.width, this.height);
+  GreyImage(this.bytes, this.width, this.height, {this.colours});
 
   /// Turns a camera frame upright by [quarterTurns] clockwise.
   factory GreyImage.fromPlane(
@@ -17,6 +17,7 @@ class GreyImage {
     required int rowStride,
     required int pixelStride,
     required int quarterTurns,
+    List<GreyImage> Function()? colours,
   }) {
     final turned = quarterTurns.isOdd;
     final w = turned ? height : width, h = turned ? width : height;
@@ -37,8 +38,12 @@ class GreyImage {
         from += dx;
       }
     }
-    return GreyImage(out, w, h);
+    return GreyImage(out, w, h, colours: colours);
   }
+
+  /// How blue and how red it is, in two pictures that can be smaller. Only
+  /// worked out when asked for; missing if the camera gives no colours.
+  final List<GreyImage> Function()? colours;
 
   final Uint8List bytes;
   final int width;

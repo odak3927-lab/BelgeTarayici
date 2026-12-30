@@ -7,6 +7,7 @@ import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/main.dart';
 import 'package:belge_tarayici/page_lines.dart';
 import 'package:belge_tarayici/page_viewer.dart';
+import 'package:belge_tarayici/photo_album.dart';
 import 'package:belge_tarayici/receipt.dart';
 import 'package:belge_tarayici/scanner.dart';
 import 'package:belge_tarayici/share.dart';
@@ -39,6 +40,29 @@ class FakeStore extends DocumentStore {
       createdAt: DateTime(2026, 12, 26),
       pagePaths: pagePaths,
       folder: folder,
+    );
+    documents.add(document);
+    return document;
+  }
+
+  @override
+  Future<ScannedDocument> createAlbum({
+    required String name,
+    required PhotoAlbum album,
+    String? folder,
+    DateTime? now,
+  }) async {
+    final document = ScannedDocument(
+      directory: Directory('/yok/${documents.length}'),
+      name: name,
+      createdAt: DateTime(2026, 12, 26),
+      pagePaths: const ['/f1.jpg'],
+      folder: folder,
+      album: PhotoAlbum(
+        size: album.size,
+        year: album.year,
+        photos: const [AlbumPhoto(id: 1)],
+      ),
     );
     documents.add(document);
     return document;
@@ -304,6 +328,7 @@ void main() {
         captureCard: (_) async => card,
         sharing: sharing,
         backup: backup,
+        takePhotos: (_, _, openAlbum, {album}) => openAlbum(),
         readPage: (path) async {
           readPages.add(path);
           await reading?.future;
@@ -1122,5 +1147,33 @@ void main() {
     await tester.tap(find.byTooltip('Tablodan çıkar').first);
     await tester.pumpAndSettle();
     expect(find.text('1 fiş\n7,50 TL'), findsOneWidget);
+  });
+
+  testWidgets('makes an album of printed photos', (tester) async {
+    await start(tester, (_) async => null);
+    await tester.tap(find.text('Fotoğraf'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Düğün');
+    await tester.enterText(find.byKey(const ValueKey('year')), '19');
+    await tester.tap(find.text('Çekmeye başla'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Dört rakam'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('year')), '1985');
+    await tester.tap(find.text('Çekmeye başla'));
+    await tester.pumpAndSettle();
+    expect(find.text('Galeriye kaydet (1)'), findsOneWidget);
+    expect(store.documents.single.album!.year, 1985);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 fotoğraf'), findsOneWidget);
+    // There is no text to read in it.
+    expect(readPages, isEmpty);
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    expect(find.text('Metne çevir'), findsNothing);
+    await tester.tap(find.text('Paylaş'));
+    await tester.pumpAndSettle();
+    expect(sharing.shared, ['resim Düğün']);
   });
 }

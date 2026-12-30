@@ -65,14 +65,32 @@ class PhoneCardCamera implements CardCamera {
   @override
   Stream<GreyImage> frames() =>
       _platform.onStreamedFrameAvailable(_id!).map((frame) {
-        final plane = frame.planes.first;
-        return GreyImage.fromPlane(
+        GreyImage upright(
+          CameraImagePlane plane,
+          int width,
+          int height, [
+          List<GreyImage> Function()? colours,
+        ]) => GreyImage.fromPlane(
           plane.bytes,
-          width: frame.width,
-          height: frame.height,
+          width: width,
+          height: height,
           rowStride: plane.bytesPerRow,
           pixelStride: plane.bytesPerPixel ?? 1,
           quarterTurns: _sensorTurns,
+          colours: colours,
+        );
+        final CameraImageData(:planes, :width, :height) = frame;
+        return upright(
+          planes.first,
+          width,
+          height,
+          planes.length < 3
+              ? null
+              : () => [
+                  // The colours have half as many pixels both ways.
+                  for (final plane in planes.sublist(1, 3))
+                    upright(plane, width ~/ 2, height ~/ 2),
+                ],
         );
       });
 
