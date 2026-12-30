@@ -94,7 +94,7 @@ class AlbumPhoto {
 /// What makes a document an album of printed photos.
 class PhotoAlbum {
   const PhotoAlbum({
-    this.size = PrintSize.small,
+    this.size = PrintSize.own,
     this.year,
     this.last = 0,
     this.photos = const [],

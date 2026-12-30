@@ -163,7 +163,7 @@ void main() {
         'hazir_0002_1.jpg',
       ]);
       expect(wishes.first, (
-        size: PrintSize.small,
+        size: PrintSize.own,
         turns: 0,
         plain: false,
         year: 1985,

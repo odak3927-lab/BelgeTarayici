@@ -18,13 +18,14 @@ import 'print_strip.dart';
 /// proportions of the others.
 const _mostCropped = .12;
 
-/// The size that all photos of an album get. A photo of slightly other
+/// The size that all photos of an album get. In their [own] one nothing is cut
+/// off. In the others, a photo of slightly other
 /// proportions loses a strip at two sides, one of very different proportions
 /// keeps them. There is never any white around it.
 enum PrintSize {
+  own('kendi', 'Kendi oranı', long: 0, short: 0, centimetres: 0),
   small('10x15', '10×15 cm', long: 2700, short: 1800, centimetres: 15),
-  large('13x18', '13×18 cm', long: 2880, short: 2080, centimetres: 18),
-  own('kendi', 'Kendi oranı', long: 0, short: 0, centimetres: 0);
+  large('13x18', '13×18 cm', long: 2880, short: 2080, centimetres: 18);
 
   const PrintSize(
     this.id,

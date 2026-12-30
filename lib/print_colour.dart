@@ -20,6 +20,7 @@ class PrintColours {
     final step = math.max(1, math.sqrt(width * height / 160000).round());
     final counts = [for (var c = 0; c < 4; c++) Int32List(256)];
     final reds = <int>[], greens = <int>[], blues = <int>[];
+    final spots = _Spots(width - 2 * left, height - 2 * top);
     for (var y = top; y < height - top; y += step) {
       for (var x = left; x < width - left; x += step) {
         final i = (y * width + x) * 4;
@@ -31,6 +32,7 @@ class PrintColours {
         reds.add(r);
         greens.add(g);
         blues.add(b);
+        spots.add(x - left, y - top, r, g, b);
       }
     }
     final total = reds.length;
@@ -43,9 +45,12 @@ class PrintColours {
       return value;
     }
 
-    final (:tint, plain: isGrey) = _tintOf(reds, greens, blues);
     final low = part(counts[3], .004).toDouble();
     final high = math.max(low + 20, part(counts[3], .996).toDouble());
+    // Fading takes colour and contrast alike. When in doubt it is a photo in
+    // colour: losing all of it is far worse than a slight tint that stays.
+    final isGrey = spots.ownColour() * 235 / (high - low) < _leastColour;
+    final tint = isGrey ? _toneOf(reds, greens, blues) : 1.0;
     // A dark photo may be meant dark, a pale one was not always pale.
     final black = math.min(8.0, low), white = math.max(246.0, high);
     final gain = math.min(2.4, (white - black) / (high - low));
@@ -167,47 +172,126 @@ double _deeper(double value, double much) =>
 
 int _light(int r, int g, int b) => (r * 77 + g * 150 + b * 29) >> 8;
 
-/// Whether a photo is black and white, however yellow it has become, and how
-/// much of that tone to keep. A slight one comes from the lamp, a strong one is
-/// the brown of a sepia print.
-({double tint, bool plain}) _tintOf(List<int> r, List<int> g, List<int> b) {
-  // The colour of each brightness; in a black and white print, all places of
-  // one brightness have the same.
-  const steps = 16;
-  final sums = [for (var k = 0; k < 3; k++) Float64List(steps)];
-  final squares = [for (var k = 0; k < 2; k++) Float64List(steps)];
-  for (var i = 0; i < r.length; i++) {
-    final step = _light(r[i], g[i], b[i]) * steps ~/ 256;
-    final warm = r[i] - b[i], pink = r[i] + b[i] - 2 * g[i];
-    sums[0][step] += warm;
-    sums[1][step] += pink;
-    sums[2][step]++;
-    squares[0][step] += warm * warm;
-    squares[1][step] += pink * pink;
+/// Photos in colour, even pale ones with a single colourful thing, have more
+/// than this in [_Spots.ownColour], black and white ones in uneven light less.
+const _leastColour = 9.0;
+
+/// The mean colours of small squares of a photo, which hide its grain.
+class _Spots {
+  _Spots(int width, int height)
+    : size = math.max(1, (math.max(width, height) / 96).ceil()) {
+    across = (width / size).ceil();
+    down = (height / size).ceil();
+    sums = [for (var k = 0; k < 4; k++) Float64List(across * down)];
   }
-  var apart = 0.0, strength = 0.0, pinkness = 0.0;
-  for (var step = 0; step < steps; step++) {
-    final count = sums[2][step];
-    if (count == 0) continue;
-    for (var k = 0; k < 2; k++) {
-      final mean = sums[k][step] / count;
-      apart += squares[k][step] - mean * mean * count;
-      if (k == 0) {
-        strength += mean.abs() * count;
-      } else {
-        pinkness += mean.abs() * count;
+
+  final int size;
+  late final int across, down;
+  late final List<Float64List> sums;
+
+  void add(int x, int y, int r, int g, int b) {
+    final spot = y ~/ size * across + x ~/ size;
+    sums[0][spot] += r;
+    sums[1][spot] += g;
+    sums[2][spot] += b;
+    sums[3][spot]++;
+  }
+
+  /// How far the most colourful places are from the colour that the ink, the
+  /// yellowed paper and the light of the room explain. The first two depend on
+  /// the brightness alone; the light changes evenly over the photo, and only so
+  /// much: a blue sky above a brown field is no lamp.
+  double ownColour() {
+    const terms = 6;
+    final rows = <Float64List>[], warm = <double>[], pink = <double>[];
+    for (var spot = 0; spot < across * down; spot++) {
+      final count = sums[3][spot];
+      if (count == 0) continue;
+      final r = sums[0][spot] / count, g = sums[1][spot] / count;
+      final b = sums[2][spot] / count;
+      final x = (spot % across + .5) / across * 2 - 1;
+      final y = (spot ~/ across + .5) / down * 2 - 1;
+      final light = (r * 77 + g * 150 + b * 29) / 256 / 128 - 1;
+      rows.add(
+        Float64List.fromList([
+          1,
+          light,
+          light * light,
+          light * light * light,
+          (light + 1) * x,
+          (light + 1) * y,
+        ]),
+      );
+      warm.add(r - b);
+      pink.add(r + b - 2 * g);
+    }
+    if (rows.length < terms * 4) return double.infinity;
+    final far = Float64List(rows.length);
+    var drift = 0.0;
+    for (final (colours, weight) in [(warm, 25), (pink, 50)]) {
+      final parts = _fit(rows, colours);
+      final slope = math.sqrt(parts[4] * parts[4] + parts[5] * parts[5]) / 128;
+      drift = math.max(drift, slope * weight);
+      for (var i = 0; i < rows.length; i++) {
+        var expected = 0.0;
+        for (var k = 0; k < terms; k++) {
+          expected += parts[k] * rows[i][k];
+        }
+        far[i] += math.pow(colours[i] - expected, 2);
+      }
+    }
+    far.sort();
+    return math.max(drift, math.sqrt(far[far.length * 98 ~/ 100]));
+  }
+}
+
+/// The parts of each term that together come closest to [values].
+Float64List _fit(List<Float64List> rows, List<double> values) {
+  final n = rows.first.length;
+  final sums = [for (var i = 0; i < n; i++) Float64List(n + 1)];
+  for (var row = 0; row < rows.length; row++) {
+    final terms = rows[row];
+    for (var i = 0; i < n; i++) {
+      for (var k = 0; k < n; k++) {
+        sums[i][k] += terms[i] * terms[k];
+      }
+      sums[i][n] += terms[i] * values[row];
+    }
+  }
+  // Keeps it solvable for a photo of a single brightness. What brightness can
+  // explain as well as the light of the room (the last two) goes to it.
+  for (var i = 0; i < n; i++) {
+    sums[i][i] += rows.length * (i < n - 2 ? 1e-6 : 1e-3);
+  }
+  for (var i = 0; i < n; i++) {
+    for (var other = 0; other < n; other++) {
+      if (other == i) continue;
+      final much = sums[other][i] / sums[i][i];
+      for (var k = i; k <= n; k++) {
+        sums[other][k] -= much * sums[i][k];
       }
     }
   }
-  apart = math.sqrt(apart / r.length);
-  strength /= r.length;
-  pinkness /= r.length;
-  if (apart > 9) return (tint: 1, plain: false);
-  return (
-    // Pink and green come from faded paper, never from the print itself.
-    tint: strength < 1 || pinkness > strength * .4
-        ? 0
-        : math.max(0, strength - 28) / strength,
-    plain: true,
-  );
+  return Float64List.fromList([
+    for (var i = 0; i < n; i++) sums[i][n] / sums[i][i],
+  ]);
+}
+
+/// How much of the tone of a black and white photo to keep. A slight one comes
+/// from the lamp, a strong one is the brown of a sepia print.
+double _toneOf(List<int> r, List<int> g, List<int> b) {
+  const steps = 16;
+  final warm = Float64List(steps), pink = Float64List(steps);
+  for (var i = 0; i < r.length; i++) {
+    final step = _light(r[i], g[i], b[i]) * steps ~/ 256;
+    warm[step] += r[i] - b[i];
+    pink[step] += r[i] + b[i] - 2 * g[i];
+  }
+  double mean(Float64List sums) =>
+      sums.fold(0.0, (all, sum) => all + sum.abs()) / r.length;
+  final strength = mean(warm), pinkness = mean(pink);
+  // Pink and green come from faded paper, never from the print itself.
+  return strength < 1 || pinkness > strength * .4
+      ? 0
+      : math.max(0, strength - 28) / strength;
 }

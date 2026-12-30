@@ -497,6 +497,31 @@ void main() {
       expect(off(renewed), lessThan(off(faded.rgba) * .5));
     });
 
+    test('stay in a pale photo with a small colourful thing', () {
+      // A grey room with a wooden floor and something orange, as in a dull
+      // print; such a photo was once taken for a grey one.
+      final room = painted((x, y) {
+        if (x > .5 && x < .58 && y > .45 && y < .6) return (135, 88, 70);
+        final light = 70 + 90 * x;
+        return y > .7 && y < .8
+            ? (light + 8, light, light - 14)
+            : (light, light, light + 3);
+      });
+      final renewed = PrintColours.of(room).on(room.rgba);
+      final [r, _, b] = at(renewed, .54, .5);
+      expect(r - b, greaterThan(65));
+    });
+
+    test('of the light in the room do not stay in a grey photo', () {
+      // A window on the left, a lamp on the right.
+      final old = painted((x, y) {
+        final light = 60 + 75 * (1 + math.sin(x * 9) * math.cos(y * 7));
+        return (light * (.9 + .2 * x), light, light * (1.1 - .2 * x));
+      });
+      final colours = PrintColours.of(old);
+      expect(colours.tint, lessThan(.5));
+    });
+
     test('makes a yellowed black and white photo grey', () {
       final old = painted((x, y) => (60 + 150 * x, 55 + 145 * x, 45 + 130 * x));
       final renewed = PrintColours.of(old).on(old.rgba);

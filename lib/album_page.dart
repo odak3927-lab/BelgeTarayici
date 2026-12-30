@@ -47,7 +47,7 @@ class _NewAlbumDialogState extends State<NewAlbumDialog> {
     text: widget.name,
   )..selection = TextSelection(baseOffset: 0, extentOffset: widget.name.length);
   final _year = TextEditingController();
-  var _size = PrintSize.small;
+  var _size = PrintSize.own;
   String? _wrongYear;
 
   @override
