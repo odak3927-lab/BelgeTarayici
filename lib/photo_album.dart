@@ -8,6 +8,8 @@ class AlbumPhoto {
     this.version = 1,
     this.turns = 0,
     this.plain = false,
+    this.corners,
+    this.sure = true,
     this.gallery,
     this.inGallery = 0,
   });
@@ -18,6 +20,11 @@ class AlbumPhoto {
         version: json['version']! as int,
         turns: json['turns']! as int,
         plain: json['plain'] == true,
+        corners: (json['corners'] as List<Object?>?)
+            ?.cast<num>()
+            .map((c) => c.toDouble())
+            .toList(),
+        sure: json['sure'] != false,
         gallery: json['gallery'] as String?,
         inGallery: json['inGallery'] as int? ?? 0,
       );
@@ -31,6 +38,12 @@ class AlbumPhoto {
   /// Whether the colours stay as they are on the paper.
   final bool plain;
 
+  /// Where the photo lies in its original; see [PrintWish].
+  final List<double>? corners;
+
+  /// Whether the [corners] can be relied on. If not, someone should look.
+  final bool sure;
+
   /// Where the phone's gallery keeps its copy, and of which [version].
   final String? gallery;
   final int inGallery;
@@ -42,20 +55,26 @@ class AlbumPhoto {
       'hazir_${id.toString().padLeft(4, '0')}_$version.jpg';
 
   /// With another look; the finished picture has to be made anew.
-  AlbumPhoto changed({int? turns, bool? plain}) => AlbumPhoto(
-    id: id,
-    version: version + 1,
-    turns: (turns ?? this.turns) % 4,
-    plain: plain ?? this.plain,
-    gallery: gallery,
-    inGallery: inGallery,
-  );
+  AlbumPhoto changed({int? turns, bool? plain, List<double>? corners}) =>
+      AlbumPhoto(
+        id: id,
+        version: version + 1,
+        turns: (turns ?? this.turns) % 4,
+        plain: plain ?? this.plain,
+        // Set by hand, they are right.
+        corners: corners ?? this.corners,
+        sure: corners != null || sure,
+        gallery: gallery,
+        inGallery: inGallery,
+      );
 
   AlbumPhoto savedAt(String gallery) => AlbumPhoto(
     id: id,
     version: version,
     turns: turns,
     plain: plain,
+    corners: corners,
+    sure: sure,
     gallery: gallery,
     inGallery: version,
   );
@@ -65,6 +84,8 @@ class AlbumPhoto {
     'version': version,
     'turns': turns,
     'plain': plain,
+    'corners': ?corners,
+    if (!sure) 'sure': false,
     'gallery': ?gallery,
     'inGallery': inGallery,
   };
@@ -99,8 +120,13 @@ class PhotoAlbum {
   final int last;
   final List<AlbumPhoto> photos;
 
-  PrintWish wishFor(AlbumPhoto photo) =>
-      (size: size, turns: photo.turns, plain: photo.plain, year: year);
+  PrintWish wishFor(AlbumPhoto photo) => (
+    size: size,
+    turns: photo.turns,
+    plain: photo.plain,
+    year: year,
+    corners: photo.corners,
+  );
 
   PhotoAlbum copyWith({PrintSize? size, int? last, List<AlbumPhoto>? photos}) =>
       PhotoAlbum(

@@ -5,74 +5,139 @@ import 'package:image/image.dart' as img;
 
 import 'card_finder.dart';
 import 'card_fixer.dart';
+import 'print_lines.dart';
 
 /// A small picture, one list for each colour; a camera frame has only one.
 class SmallPicture {
   SmallPicture(this.channels, this.width, this.height);
 
-  /// A smaller copy of a camera frame, quick enough to look at every one.
-  factory SmallPicture.fromFrame(GreyImage frame, {int longSide = 220}) {
+  /// A smaller copy of a camera frame, quick enough to look at many of them.
+  factory SmallPicture.fromFrame(GreyImage frame, {int longSide = 320}) {
     final step = math.max(
       1,
       (math.max(frame.width, frame.height) / longSide).round(),
     );
     final width = frame.width ~/ step, height = frame.height ~/ step;
-    final out = Uint8List(width * height);
-    for (var y = 0; y < height; y++) {
-      for (var x = 0; x < width; x++) {
-        var sum = 0;
-        for (var v = 0; v < step; v++) {
-          final row = (y * step + v) * frame.width + x * step;
-          for (var u = 0; u < step; u++) {
-            sum += frame.bytes[row + u];
+    Uint8List smaller(GreyImage image) {
+      // Along both sides, as the colours can have fewer pixels.
+      final each = math.max(1, step * image.width ~/ frame.width);
+      final out = Uint8List(width * height);
+      for (var y = 0; y < height; y++) {
+        final top = math.min(
+          image.height - each,
+          y * step * image.height ~/ frame.height,
+        );
+        for (var x = 0; x < width; x++) {
+          final left = math.min(
+            image.width - each,
+            x * step * image.width ~/ frame.width,
+          );
+          var sum = 0;
+          for (var v = 0; v < each; v++) {
+            final row = (top + v) * image.width + left;
+            for (var u = 0; u < each; u++) {
+              sum += image.bytes[row + u];
+            }
           }
+          out[y * width + x] = sum ~/ (each * each);
         }
-        out[y * width + x] = sum ~/ (step * step);
       }
+      return out;
     }
-    return SmallPicture([out], width, height);
+
+    List<GreyImage> colours;
+    try {
+      colours = frame.colours?.call() ?? const [];
+    } catch (_) {
+      // A camera that arranges its colours in another way.
+      colours = const [];
+    }
+    return SmallPicture(
+      [smaller(frame), for (final colour in colours) smaller(colour)],
+      width,
+      height,
+    );
   }
 
-  factory SmallPicture.fromRgba(Uint8List rgba, int width, int height) =>
-      SmallPicture(
-        [
-          for (var c = 0; c < 3; c++)
-            () {
-              final out = Uint8List(width * height);
-              for (var i = 0, from = c; i < out.length; i++, from += 4) {
-                out[i] = rgba[from];
-              }
-              return out;
-            }(),
-        ],
-        width,
-        height,
-      );
+  /// Brightness and two of colour, as the camera frames have them too.
+  factory SmallPicture.fromRgba(Uint8List rgba, int width, int height) {
+    final light = Uint8List(width * height);
+    final blue = Uint8List(width * height), red = Uint8List(width * height);
+    for (var i = 0, from = 0; i < light.length; i++, from += 4) {
+      final r = rgba[from], g = rgba[from + 1], b = rgba[from + 2];
+      light[i] = (r * 77 + g * 150 + b * 29) >> 8;
+      blue[i] = (((b * 128 - r * 43 - g * 85) >> 8) + 128).clamp(0, 255);
+      red[i] = (((r * 128 - g * 107 - b * 21) >> 8) + 128).clamp(0, 255);
+    }
+    return SmallPicture([light, blue, red], width, height);
+  }
 
   final List<Uint8List> channels;
   final int width;
   final int height;
 }
 
-/// Finds a printed photo of any size that lies on a table, or null.
-///
-/// Everything that is joined to the border of the picture and looks like it is
-/// table. What is left has to be about a quadrilateral.
-Corners? findPrint(SmallPicture picture) {
+/// A photo that was found, and whether its edges can be relied on.
+typedef FoundPrint = ({
+  Corners corners,
+  bool sure,
+  double score,
+  double margin,
+});
+
+/// Finds a printed photo of any size that lies on a table, or null. The [quick]
+/// way is for the moving picture of the camera.
+FoundPrint? findPrint(SmallPicture picture, {bool quick = false}) {
   final w = picture.width, h = picture.height;
   if (w < 40 || h < 40) return null;
+  final guesses = _guesses(picture, quick);
+  if (guesses.isEmpty) return null;
+  final best = guesses.first;
+  if (best.score < 1.2) return null;
+  final [a, b, c, d] = best.corners;
+  // How much better it is than the next one that says something else.
+  final apart = math.max(w, h) * .03;
+  final other = guesses.where((guess) {
+    for (var i = 0; i < 4; i++) {
+      if (guess.corners[i].distanceTo(best.corners[i]) > apart) return true;
+    }
+    return false;
+  }).firstOrNull;
+  final margin = other == null ? 1.0 : best.score - other.score;
+  // What reaches the border of the picture may go on outside of it.
+  final brim = math.max(w, h) * .015;
+  final whole = best.corners.every(
+    (p) => p.x > brim && p.y > brim && p.x < w - 1 - brim && p.y < h - 1 - brim,
+  );
+  return (
+    corners: (topLeft: a, topRight: b, bottomRight: c, bottomLeft: d),
+    sure: whole && best.score > 3.2 && best.weakest > .3 && margin > .12,
+    score: best.score,
+    margin: margin,
+  );
+}
+
+List<PrintGuess> _guesses(SmallPicture picture, bool quick) {
+  final w = picture.width, h = picture.height;
   final unlike = _unlikeTable(picture);
-  // How much a grained table differs from itself is a guess, so the best of
-  // three is taken.
-  Corners? best;
-  var bestFill = 0.0;
-  for (final limit in const [1.0, .7, 1.4]) {
+  // First by what does not look like the table. How much a grained table
+  // differs from itself is a guess, so several are tried.
+  final hints = <List<math.Point<double>>>[];
+  for (final limit in quick ? const [1.0] : const [1.0, .7, 1.4]) {
     final found = _printBeyond(limit, unlike, w, h);
     if (found == null) continue;
-    if (found.fill > bestFill) (corners: best, fill: bestFill) = found;
-    if (bestFill > .96) break;
+    final (:topLeft, :topRight, :bottomLeft, :bottomRight) = found.corners;
+    hints.add([topLeft, topRight, bottomRight, bottomLeft]);
+    if (found.fill > .96) break;
   }
-  return best;
+  return guessPrints(
+    picture.channels,
+    w,
+    h,
+    unlike,
+    hints: hints,
+    most: quick ? 16 : 26,
+  );
 }
 
 ({Corners corners, double fill})? _printBeyond(
@@ -142,8 +207,8 @@ Float64List _unlikeTable(SmallPicture picture) {
   final w = picture.width, h = picture.height;
   final ring = math.max(2, (math.min(w, h) * .03).round());
   final places = <(int, int)>[
-    for (var y = 0; y < h; y += 2)
-      for (var x = y % 4 ~/ 2; x < w; x += 2)
+    for (var y = 0; y < h; y += 3)
+      for (var x = y % 6 ~/ 3; x < w; x += 3)
         if (x < ring || y < ring || x >= w - ring || y >= h - ring) (x, y),
   ];
   final out = Float64List(w * h);
@@ -177,7 +242,10 @@ Float64List _unlikeTable(SmallPicture picture) {
       ]..sort();
       spread = off[off.length ~/ 2] * 1.48;
     }
-    final limit = math.max(14, 3.2 * spread + 6);
+    // Colour changes less than brightness does.
+    final limit = identical(channel, picture.channels.first)
+        ? math.max(14, 3.2 * spread + 6)
+        : math.max(6, 3.2 * spread + 3);
     for (var y = 0; y < h; y++) {
       final above = math.max(0, y - 1) * w, row = y * w;
       final below = math.min(h - 1, y + 1) * w;
@@ -502,6 +570,24 @@ extension on _Side {
   double at(double part) => from + (to - from) * part;
 }
 
+/// Whether a dark strip begins at [i] that ends soon at something brighter: the
+/// shadow of a photo that does not lie flat, rather than the photo.
+bool _isShadow(List<Float64List> colours, int i, int near, List<double> table) {
+  double light(int at) =>
+      colours[0][at] * .3 + colours[1][at] * .59 + colours[2][at] * .11;
+  var here = 0.0;
+  for (var k = i; k < i + near; k++) {
+    here += light(k) / near;
+  }
+  final usual = table[0] * .3 + table[1] * .59 + table[2] * .11;
+  if (here > usual * .85) return false;
+  final end = math.min(colours[0].length - 3, i + 32);
+  for (var k = i + near; k < end; k++) {
+    if ((light(k) + light(k + 1) + light(k + 2)) / 3 > here + 35) return true;
+  }
+  return false;
+}
+
 /// The edge of the photo near one side: a sudden change of colour, with the
 /// table outside of it and something else inside. [at] gives the place of a
 /// pixel by its distance along and inwards from the rough side.
@@ -546,7 +632,9 @@ _Side _edge(Uint8List rgba, int length, int Function(int, int) at) {
         unlike = math.max(unlike, (inner - table[c]).abs());
       }
       clear[s][d] =
-          math.min(1.0, change / 26) * ((unlike - 6) / 20).clamp(.0, 1.0);
+          math.min(1.0, change / 26) *
+          ((unlike - 6) / 20).clamp(.0, 1.0) *
+          (_isShadow(colours, i, near, table) ? .2 : 1);
     }
   }
 
@@ -565,8 +653,8 @@ _Side _edge(Uint8List rgba, int length, int Function(int, int) at) {
   final all = <(double, double, double)>[];
   var best = 0.0;
   for (var f = -_outward; f <= _inward; f += 2) {
-    final last = math.min(_inward, f + 40);
-    for (var t = math.max(-_outward, f - 40); t <= last; t += 2) {
+    final last = math.min(_inward, f + 24);
+    for (var t = math.max(-_outward, f - 24); t <= last; t += 2) {
       final found = seen(f.toDouble(), t.toDouble());
       best = math.max(best, found);
       all.add((f.toDouble(), t.toDouble(), found));
@@ -577,7 +665,7 @@ _Side _edge(Uint8List rgba, int length, int Function(int, int) at) {
   var line = (0.0, 0.0, -1.0);
   for (final (f, t, found) in all) {
     if (found < best * .72) continue;
-    final worth = found / best - (f + t) / 2 * .012;
+    final worth = found / best - (f + t) / 2 * .006 - (f - t).abs() * .004;
     if (worth > line.$3) line = (f, t, worth);
   }
   var exact = (from: line.$1, to: line.$2);

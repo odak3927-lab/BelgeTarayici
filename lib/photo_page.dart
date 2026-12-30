@@ -1,16 +1,20 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:camera_platform_interface/camera_platform_interface.dart'
     show CameraException;
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'card_camera.dart';
 import 'card_finder.dart';
+import 'corners_page.dart';
 import 'document_store.dart';
+import 'photo_album.dart';
 import 'print_finder.dart';
 import 'print_fixer.dart';
 import 'scanner.dart';
@@ -25,6 +29,31 @@ Future<void> keepScreenOn(bool on) async {
   }
 }
 
+/// Not in the class, because all of what it can reach would be sent along.
+Future<FoundPrint?> _find(SmallPicture small) =>
+    Isolate.run(() => findPrint(small, quick: true));
+
+/// Asks for the corners of [photo]; null if they stay as they are.
+Future<List<double>?> correctCorners(
+  BuildContext context,
+  ScannedDocument document,
+  AlbumPhoto photo,
+) {
+  const near = .08, far = 1 - near;
+  final corners = photo.corners ?? wholePicture;
+  return Navigator.of(context).push(
+    MaterialPageRoute<List<double>>(
+      builder: (_) => CornersPage(
+        path: document.originalOf(photo),
+        // Where nothing was found, the corners start where they are seen.
+        corners: !photo.sure && listEquals(corners, wholePicture)
+            ? const [near, near, far, near, near, far, far, far]
+            : corners,
+      ),
+    ),
+  );
+}
+
 /// Takes one printed photo after the other. Each is taken by itself as soon as
 /// it lies still, and saved while the next one is put in its place.
 ///
@@ -36,7 +65,7 @@ class PhotoPage extends StatefulWidget {
     required this.store,
     this.album,
     this.openCamera = PhoneCardCamera.new,
-    this.cut = cutPrintFile,
+    this.find = findPrintFile,
   });
 
   /// Makes the album when the first photo is there.
@@ -46,7 +75,7 @@ class PhotoPage extends StatefulWidget {
   /// The album to go on with.
   final ScannedDocument? album;
   final CardCamera Function() openCamera;
-  final CutPrintFunction cut;
+  final FindPrintFunction find;
 
   @override
   State<PhotoPage> createState() => _PhotoPageState();
@@ -55,8 +84,8 @@ class PhotoPage extends StatefulWidget {
 enum _Sight { nothing, small, cutOff, same, good }
 
 class _PhotoPageState extends State<PhotoPage> {
-  static const _still = Duration(milliseconds: 450);
-  static const _stillInGlare = Duration(milliseconds: 1800);
+  static const _long = Duration(milliseconds: 450);
+  static const _longInGlare = Duration(milliseconds: 1800);
 
   /// From then on a photo is also taken when it seems less sharp than before.
   static const _longEnough = Duration(milliseconds: 1300);
@@ -71,6 +100,10 @@ class _PhotoPageState extends State<PhotoPage> {
   bool _ready = false;
   bool _taking = false;
   bool _leaving = false;
+  bool _looking = false;
+
+  /// Whether someone is dragging the corners of a photo.
+  bool _correcting = false;
 
   late ScannedDocument? _album = widget.album;
   Future<void> _work = Future.value();
@@ -86,6 +119,13 @@ class _PhotoPageState extends State<PhotoPage> {
   Corners? _corners;
   Size _frameSize = const Size(3, 4);
   final _steady = Stopwatch();
+
+  /// Frames since it was last moved.
+  int _still = 0;
+
+  /// Whether the last edges could be relied on, and how long not.
+  final _sure = <bool>[];
+  final _doubt = Stopwatch();
   final _sharp = <double>[];
   int _missed = 0;
   bool _glare = false;
@@ -140,12 +180,26 @@ class _PhotoPageState extends State<PhotoPage> {
     if (mounted) await _open();
   }
 
-  void _see(GreyImage frame) {
-    if (_taking || _leaving || !mounted) return;
-    final small = SmallPicture.fromFrame(frame);
-    final corners = findPrint(small);
+  /// Looks at a frame; those that come meanwhile are left out.
+  Future<void> _see(GreyImage frame) async {
+    if (_looking || _isBusy) return;
+    _looking = true;
+    try {
+      final small = SmallPicture.fromFrame(frame);
+      final seen = await _find(small);
+      if (!_isBusy) _judge(frame, small, seen);
+    } catch (error, stack) {
+      debugPrint('Frame not read: $error\n$stack');
+    } finally {
+      _looking = false;
+    }
+  }
+
+  bool get _isBusy => _taking || _leaving || _correcting || !mounted;
+
+  void _judge(GreyImage frame, SmallPicture small, FoundPrint? found) {
     final before = _corners;
-    if (corners == null) {
+    if (found == null) {
       _gone++;
       // Do not let the outline flicker.
       if (++_missed <= 2) return;
@@ -154,6 +208,7 @@ class _PhotoPageState extends State<PhotoPage> {
       return;
     }
     _missed = 0;
+    final corners = found.corners;
     final all = [
       corners.topLeft,
       corners.topRight,
@@ -165,7 +220,7 @@ class _PhotoPageState extends State<PhotoPage> {
     final isOther = last == null || likeness(last, now) < .93;
     // Without having left, the photo is only another one if that is certain.
     _other = isOther ? _other + 1 : 0;
-    final isNew = isOther && (_gone >= 3 || _other >= 6 || last == null);
+    final isNew = isOther && (_gone >= 3 || _other >= 4 || last == null);
 
     double edge(num value, int size) =>
         math.min(value, size - 1 - value) / size;
@@ -179,7 +234,7 @@ class _PhotoPageState extends State<PhotoPage> {
       xs.reduce(math.max) - xs.reduce(math.min),
       ys.reduce(math.max) - ys.reduce(math.min),
     );
-    final sight = near < .012
+    final sight = near < .016
         ? _Sight.cutOff
         : math.max(box.width / small.width, box.height / small.height) < .45
         ? _Sight.small
@@ -212,14 +267,32 @@ class _PhotoPageState extends State<PhotoPage> {
                 before.bottomRight.distanceTo(corners.bottomRight),
               ].reduce(math.max) /
               small.height;
-    if (moved > .016) {
+    // A hand is never quite still. Whether it is too much shows in how sharp
+    // the picture is.
+    if (moved > .03) {
       _steady.reset();
+      _still = 0;
     }
     _steady.start();
+    _still++;
+    _sure.add(found.sure);
+    if (_sure.length > 3) _sure.removeAt(0);
+    // Only with edges that can be relied on: nobody wants to look through
+    // hundreds of photos for the badly cut ones.
+    final isSure = found.sure && _sure.where((sure) => sure).length > 1;
+    if (isSure) {
+      _doubt
+        ..stop()
+        ..reset();
+    } else {
+      _doubt.start();
+    }
     final time = _steady.elapsed;
     final isSharp = sharp > _sharp.reduce(math.max) * .7;
-    if (_waiting < _mostWaiting &&
-        time >= (glares ? _stillInGlare : _still) &&
+    if (isSure &&
+        _waiting < _mostWaiting &&
+        _still >= 3 &&
+        time >= (glares ? _longInGlare : _long) &&
         (isSharp || time >= _longEnough)) {
       _take();
       return;
@@ -231,6 +304,11 @@ class _PhotoPageState extends State<PhotoPage> {
     _steady
       ..stop()
       ..reset();
+    _doubt
+      ..stop()
+      ..reset();
+    _still = 0;
+    _sure.clear();
     _sharp.clear();
   }
 
@@ -267,23 +345,25 @@ class _PhotoPageState extends State<PhotoPage> {
     }
   }
 
-  /// Cuts out and saves the photo while the next one is being placed.
+  /// Finds and saves the photo while the next one is being placed.
   void _keep(String photo) {
     _waiting++;
     _work = _work.then((_) async {
-      String? cut;
+      String? shot;
+      AlbumPhoto? doubtful;
       try {
-        final result = await widget.cut(photo);
-        cut = result.path;
-        final album = _album ??= await widget.openAlbum();
-        _album = await widget.store.addPhoto(album, result.path);
+        final found = await widget.find(photo);
+        shot = found.path;
+        final album = await widget.store.addPhoto(
+          _album ??= await widget.openAlbum(),
+          found.path,
+          corners: found.corners,
+          sure: found.sure,
+        );
+        _album = album;
         _taken++;
         _undoable++;
-        if (!result.found) {
-          _note =
-              'Son fotoğrafın kenarları bulunamadı, kare olduğu gibi '
-              'kaydedildi. Zemin düz ve koyu olursa daha kolay bulunur.';
-        }
+        if (!found.sure) doubtful = album.album!.photos.last;
       } catch (error, stack) {
         debugPrint('Photo not saved: $error\n$stack');
         _lastLook = null;
@@ -291,12 +371,46 @@ class _PhotoPageState extends State<PhotoPage> {
             'Son fotoğraf kaydedilemedi. Telefonda boş yer olduğundan emin '
             'ol ve onu yeniden çek.';
       } finally {
-        if (cut != null) await deleteCopies([cut]);
+        if (shot != null) await deleteCopies([shot]);
+        _waiting--;
+        if (mounted) setState(() {});
+      }
+      if (doubtful != null) _correct(doubtful).ignore();
+    });
+    if (mounted) setState(() {});
+  }
+
+  /// Lets someone drag the corners of [photo]. It is saved already, so nothing
+  /// is lost without it.
+  Future<void> _correct(AlbumPhoto photo) async {
+    if (_correcting || _leaving || !mounted) return;
+    _reset();
+    setState(() => _correcting = true);
+    final corners = await correctCorners(context, _album!, photo);
+    if (!mounted) return;
+    setState(() {
+      _correcting = false;
+      if (corners == null && !photo.sure) {
+        _note = 'Kenarları sonra albümden de düzeltebilirsin.';
+      }
+    });
+    if (corners == null) return;
+    setState(() => _waiting++);
+    _work = _work.then((_) async {
+      try {
+        _album = await widget.store.changePhoto(
+          _album!,
+          _album!.album!.photos.firstWhere((other) => other.id == photo.id),
+          corners: corners,
+        );
+      } catch (error, stack) {
+        debugPrint('Corners not changed: $error\n$stack');
+        _note = 'Kenarlar değiştirilemedi. Albümden yeniden deneyebilirsin.';
+      } finally {
         _waiting--;
         if (mounted) setState(() {});
       }
     });
-    if (mounted) setState(() {});
   }
 
   Future<void> _undo() async {
@@ -331,11 +445,14 @@ class _PhotoPageState extends State<PhotoPage> {
     return switch (_sight) {
       _Sight.nothing when _taken > 0 => 'Sıradaki fotoğrafı koy.',
       _Sight.nothing =>
-        'Fotoğrafı düz ve koyu bir zemine koy.\n'
+        'Fotoğrafı masaya koy, telefonu üstünde tut.\n'
             'Kendisi çekmezse düğmeye dokun.',
       _Sight.small => 'Biraz yaklaş.',
-      _Sight.cutOff => 'Fotoğrafın tamamı görünsün.',
+      _Sight.cutOff => 'Fotoğrafın çevresinde biraz masa da görünsün.',
       _Sight.same => 'Çekildi. Sıradaki fotoğrafı koy.',
+      _Sight.good when _doubt.elapsedMilliseconds > 1500 =>
+        'Kenarlar iyi seçilmiyor. Düğmeye dokun,\n'
+            'köşeleri sonra kendin düzeltebilirsin.',
       _Sight.good when _glare =>
         'Işık fotoğrafta parlıyor.\nTelefonu ya da lambayı biraz kaydır.',
       _Sight.good => 'Güzel, sabit tut…',
@@ -407,7 +524,7 @@ class _PhotoPageState extends State<PhotoPage> {
           painter: _OutlinePainter(
             corners: _corners,
             frame: _frameSize,
-            color: _taking || _sight == _Sight.good
+            color: _taking || (_sight == _Sight.good && !_doubt.isRunning)
                 ? const Color(0xFF69F0AE)
                 : Colors.white,
           ),
@@ -428,17 +545,23 @@ class _PhotoPageState extends State<PhotoPage> {
                 ? const SizedBox()
                 : Row(
                     children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(4),
-                        child: Image.file(
-                          File(last),
-                          key: ValueKey(last),
-                          width: 52,
-                          height: 64,
-                          cacheWidth: 200,
-                          fit: BoxFit.contain,
-                          errorBuilder: (_, _, _) =>
-                              const SizedBox(width: 52, height: 64),
+                      InkWell(
+                        onTap: idle && _waiting == 0
+                            ? () => _correct(_album!.album!.photos.last)
+                            : null,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: Image.file(
+                            File(last),
+                            key: ValueKey(last),
+                            width: 52,
+                            height: 64,
+                            cacheWidth: 200,
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, _, _) =>
+                                const SizedBox(width: 52, height: 64),
+                            semanticLabel: 'Son fotoğrafın kenarlarını düzelt',
+                          ),
                         ),
                       ),
                       IconButton(

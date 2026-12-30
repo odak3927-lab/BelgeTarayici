@@ -389,28 +389,35 @@ class DocumentStore {
 
   /// Adds the photo at [original], a temporary file. It is safe on the phone
   /// once this is done, so that a long series cannot get lost.
-  Future<ScannedDocument> addPhoto(ScannedDocument document, String original) =>
-      _changeAlbum(document, (now) async {
-        final album = now.album!;
-        final photo = AlbumPhoto(id: album.last + 1);
-        await File(original).copy(now.originalOf(photo));
-        await finish(
-          now.originalOf(photo),
-          album.wishFor(photo),
-          now.finishedOf(photo),
-        );
-        return album.copyWith(last: photo.id, photos: [...album.photos, photo]);
-      });
+  /// The photo lies between [corners] in it, or fills it without them.
+  Future<ScannedDocument> addPhoto(
+    ScannedDocument document,
+    String original, {
+    List<double>? corners,
+    bool sure = true,
+  }) => _changeAlbum(document, (now) async {
+    final album = now.album!;
+    final photo = AlbumPhoto(id: album.last + 1, corners: corners, sure: sure);
+    await File(original).copy(now.originalOf(photo));
+    await finish(
+      now.originalOf(photo),
+      album.wishFor(photo),
+      now.finishedOf(photo),
+    );
+    return album.copyWith(last: photo.id, photos: [...album.photos, photo]);
+  });
 
-  /// Turns [photo] or switches the renewed colours on and off.
+  /// Turns [photo], switches the renewed colours on and off, or cuts it out
+  /// between other [corners].
   Future<ScannedDocument> changePhoto(
     ScannedDocument document,
     AlbumPhoto photo, {
     int? turns,
     bool? plain,
+    List<double>? corners,
   }) => _changeAlbum(document, (now) async {
     final album = now.album!;
-    final changed = photo.changed(turns: turns, plain: plain);
+    final changed = photo.changed(turns: turns, plain: plain, corners: corners);
     await finish(
       now.originalOf(photo),
       album.wishFor(changed),

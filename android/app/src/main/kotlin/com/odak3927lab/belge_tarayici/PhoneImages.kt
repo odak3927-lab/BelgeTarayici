@@ -75,6 +75,14 @@ class PhoneImages {
         return bytes(area).also { if (area !== photo) area.recycle() }
     }
 
+    /** Writes the whole photo to a JPEG file, upright. */
+    fun save(id: Int, path: String, quality: Int) {
+        val photo = synchronized(photos) { photos[id] } ?: throw IOException("Photo is closed")
+        File(path).outputStream().use {
+            if (!photo.compress(Bitmap.CompressFormat.JPEG, quality, it)) throw IOException("Not written")
+        }
+    }
+
     /** Writes a picture to a JPEG file. */
     fun write(picture: Map<String, Any>, path: String) {
         val image = bitmap(picture)

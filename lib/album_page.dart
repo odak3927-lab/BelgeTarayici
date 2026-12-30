@@ -184,6 +184,8 @@ class _AlbumPageState extends State<AlbumPage> {
 
   int get _unsaved => _album.photos.where((photo) => !photo.isInGallery).length;
 
+  int get _doubtful => _album.photos.where((photo) => !photo.sure).length;
+
   void _notify(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -333,6 +335,14 @@ class _AlbumPageState extends State<AlbumPage> {
         ),
         body: Column(
           children: [
+            if (_doubtful > 0 && !busy)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Text(
+                  '$_doubtful fotoğrafın kenarlarını kontrol et. '
+                  'Sarı işaretli olanlara dokun.',
+                ),
+              ),
             if (_progress case final progress?) ...[
               LinearProgressIndicator(value: progress.done),
               Padding(
@@ -397,9 +407,12 @@ class _AlbumPageState extends State<AlbumPage> {
 
   Widget _tile(int index, bool busy) {
     final path = _document.pagePaths[index];
+    final sure = _album.photos[index].sure;
     return Semantics(
       button: true,
-      label: 'Fotoğraf ${index + 1}',
+      label: sure
+          ? 'Fotoğraf ${index + 1}'
+          : 'Fotoğraf ${index + 1}, kenarlarını kontrol et',
       child: InkWell(
         key: ValueKey(path),
         onTap: busy ? null : () => _openPhoto(index),
@@ -407,12 +420,27 @@ class _AlbumPageState extends State<AlbumPage> {
           color: Theme.of(context).colorScheme.surfaceContainerHighest,
           child: Padding(
             padding: const EdgeInsets.all(4),
-            child: Image.file(
-              File(path),
-              fit: BoxFit.contain,
-              cacheWidth: 360,
-              errorBuilder: (_, _, _) =>
-                  const Icon(Icons.broken_image_outlined),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Image.file(
+                  File(path),
+                  fit: BoxFit.contain,
+                  cacheWidth: 360,
+                  errorBuilder: (_, _, _) =>
+                      const Icon(Icons.broken_image_outlined),
+                ),
+                if (!sure)
+                  const Align(
+                    alignment: Alignment.topRight,
+                    child: CircleAvatar(
+                      radius: 14,
+                      backgroundColor: Color(0xFFFFB300),
+                      foregroundColor: Colors.black,
+                      child: Icon(Icons.crop, size: 18),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -527,6 +555,16 @@ class _AlbumPhotoPageState extends State<AlbumPhotoPage> {
     }
   }
 
+  Future<void> _correct() async {
+    final photo = _photo;
+    final corners = await correctCorners(context, _document, photo);
+    if (corners == null || !mounted) return;
+    await _change(
+      () => widget.store.changePhoto(_document, photo, corners: corners),
+      'Kenarlar değiştirilemedi.',
+    );
+  }
+
   Future<void> _delete() async {
     final sure = await showDialog<bool>(
       context: context,
@@ -625,6 +663,15 @@ class _AlbumPhotoPageState extends State<AlbumPhotoPage> {
                         ),
                   tooltip: 'Sağa döndür',
                   icon: const Icon(Icons.rotate_right),
+                ),
+                IconButton(
+                  onPressed: _busy ? null : _correct,
+                  tooltip: 'Kenarları düzelt',
+                  icon: Badge(
+                    isLabelVisible: !_photo.sure,
+                    backgroundColor: const Color(0xFFFFB300),
+                    child: const Icon(Icons.crop),
+                  ),
                 ),
                 Expanded(
                   child: Center(

@@ -96,17 +96,125 @@ void main() {
       expect(
         worst([
           for (final p in [
-            found.topLeft,
-            found.topRight,
-            found.bottomLeft,
-            found.bottomRight,
+            found.corners.topLeft,
+            found.corners.topRight,
+            found.corners.bottomLeft,
+            found.corners.bottomRight,
           ])
             img.Point(p.x * 2.5, p.y * 2.5),
         ], corners),
         lessThan(14),
       );
+      expect(found.sure, isTrue);
     });
   }
+
+  test('is not sure of a photo that is not all in view', () {
+    final picture = scene([
+      img.Point(210, 250),
+      img.Point(700, 262),
+      img.Point(190, 1300),
+      img.Point(720, 1310),
+    ]);
+    final small = img.copyResize(
+      picture,
+      width: 300,
+      interpolation: img.Interpolation.average,
+    );
+    final found = findPrint(
+      SmallPicture.fromRgba(small.toUint8List(), small.width, small.height),
+    );
+    expect(found?.sure ?? false, isFalse);
+  });
+
+  test('finds a photo on a light table with grain of the same tones', () {
+    final random = math.Random(7);
+    final picture = img.Image(width: 600, height: 800, numChannels: 4);
+    final veins = [
+      for (var i = 0; i < 90; i++)
+        (random.nextInt(800), random.nextDouble() * 6, random.nextDouble()),
+    ];
+    final dark = List.filled(800, 0.0);
+    for (final (at, wide, much) in veins) {
+      for (var y = 0; y < 800; y++) {
+        dark[y] += 24 * much * math.exp(-math.pow((y - at) / (1 + wide), 2));
+      }
+    }
+    for (final p in picture) {
+      final wave = (p.y + 9 * math.sin(p.x / 130)).round().clamp(0, 799);
+      final grey = 196 - math.min(70, dark[wave]) - .05 * p.x;
+      p.setRgba(grey + random.nextInt(9), grey - 6, grey - 22, 255);
+    }
+    // A room with light and dark parts like those of the table.
+    img.fillRect(
+      picture,
+      x1: 140,
+      y1: 200,
+      x2: 460,
+      y2: 640,
+      color: img.ColorRgba8(128, 118, 112, 255),
+    );
+    img.fillRect(
+      picture,
+      x1: 190,
+      y1: 300,
+      x2: 330,
+      y2: 560,
+      color: img.ColorRgba8(35, 40, 60, 255),
+    );
+    img.fillRect(
+      picture,
+      x1: 350,
+      y1: 260,
+      x2: 420,
+      y2: 480,
+      color: img.ColorRgba8(190, 180, 165, 255),
+    );
+    final small = img.copyResize(
+      picture,
+      width: 300,
+      interpolation: img.Interpolation.average,
+    );
+    final found = findPrint(
+      SmallPicture.fromRgba(small.toUint8List(), 300, 400),
+    )!;
+    expect(found.sure, isTrue);
+    expect(
+      found.corners.topLeft.distanceTo(const math.Point(70, 100)),
+      lessThan(4),
+    );
+    expect(
+      found.corners.bottomRight.distanceTo(const math.Point(230, 320)),
+      lessThan(4),
+    );
+  });
+
+  test('sees the colours of a camera frame', () {
+    // As bright as the table everywhere, so only its colour tells.
+    final bytes = Uint8List(480 * 640)..fillRange(0, 480 * 640, 120);
+    GreyImage colour(int table, int photo) {
+      final out = Uint8List(240 * 320)..fillRange(0, 240 * 320, table);
+      for (var y = 80; y < 240; y++) {
+        out.fillRange(y * 240 + 50, y * 240 + 190, photo);
+      }
+      return GreyImage(out, 240, 320);
+    }
+
+    final small = SmallPicture.fromFrame(
+      GreyImage(
+        bytes,
+        480,
+        640,
+        colours: () => [colour(120, 160), colour(130, 100)],
+      ),
+    );
+    expect(small.channels, hasLength(3));
+    final found = findPrint(small, quick: true)!;
+    expect(
+      found.corners.topLeft.distanceTo(const math.Point(50, 80)),
+      lessThan(3),
+    );
+  });
 
   test('sees no photo on an empty table', () {
     final empty = img.Image(width: 300, height: 400, numChannels: 4)
@@ -138,7 +246,7 @@ void main() {
           picture.height,
         ),
       );
-      return printLook(small, findPrint(small)!);
+      return printLook(small, findPrint(small)!.corners);
     }
 
     final first = lookOf(scene(shapes['lying']!));
@@ -168,11 +276,21 @@ void main() {
       final photo = File('${folder.path}/masa.jpg');
       final corners = shapes['lying']!;
       await photo.writeAsBytes(img.encodeJpg(scene(corners), quality: 95));
-      final cut = await cutPrintFile(photo.path);
+      final cut = await findPrintFile(photo.path);
       addTearDown(() => File(cut.path).delete());
-      expect(cut.found, isTrue);
+      expect(cut.sure, isTrue);
       expect(await photo.exists(), isFalse);
-      final original = read(cut.path);
+      // The table stays in it, for corners that are put right later.
+      expect([read(cut.path).width, read(cut.path).height], [900, 1200]);
+      final uncut = '${folder.path}/kendi.jpg';
+      await finishPrint(cut.path, (
+        size: PrintSize.own,
+        turns: 0,
+        plain: true,
+        year: null,
+        corners: cut.corners,
+      ), uncut);
+      final original = read(uncut);
       expect(original.width / original.height, closeTo(1.46, .05));
       // The white border is still there on all sides, and no table.
       for (final (u, v) in [(.5, .01), (.5, .99), (.01, .5), (.99, .5)]) {
@@ -189,6 +307,7 @@ void main() {
         turns: 1,
         plain: false,
         year: 1985,
+        corners: cut.corners,
       ), out);
       final finished = read(out);
       expect([finished.width, finished.height], [1800, 2700]);
@@ -211,9 +330,10 @@ void main() {
           img.Image(width: 300, height: 400)..clear(img.ColorRgb8(90, 70, 50)),
         ),
       );
-      final cut = await cutPrintFile(photo.path);
+      final cut = await findPrintFile(photo.path);
       addTearDown(() => File(cut.path).delete());
-      expect(cut.found, isFalse);
+      expect(cut.sure, isFalse);
+      expect(cut.corners, wholePicture);
       expect([read(cut.path).width, read(cut.path).height], [300, 400]);
     });
   });

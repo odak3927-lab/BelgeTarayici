@@ -215,6 +215,10 @@ class MainActivity : FlutterActivity() {
             call.argument("width")!!,
             call.argument("height")!!,
         )
+        "save" -> {
+            images.save(call.argument("id")!!, call.argument("path")!!, call.argument("quality")!!)
+            null
+        }
         "write" -> {
             images.write(call.argument("picture")!!, call.argument("path")!!)
             null

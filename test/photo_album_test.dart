@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:belge_tarayici/album_page.dart';
 import 'package:belge_tarayici/card_camera.dart';
 import 'package:belge_tarayici/card_finder.dart';
+import 'package:belge_tarayici/corners_page.dart';
 import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/gallery.dart';
 import 'package:belge_tarayici/photo_album.dart';
@@ -12,6 +13,7 @@ import 'package:belge_tarayici/print_fixer.dart';
 import 'package:belge_tarayici/share.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -51,10 +53,12 @@ class FakeStore extends DocumentStore {
   @override
   Future<ScannedDocument> addPhoto(
     ScannedDocument document,
-    String original,
-  ) async {
+    String original, {
+    List<double>? corners,
+    bool sure = true,
+  }) async {
     originals.add(original);
-    final photo = AlbumPhoto(id: album.last + 1);
+    final photo = AlbumPhoto(id: album.last + 1, corners: corners, sure: sure);
     album = album.copyWith(last: photo.id, photos: [...album.photos, photo]);
     return this.document;
   }
@@ -76,8 +80,11 @@ class FakeStore extends DocumentStore {
     AlbumPhoto photo, {
     int? turns,
     bool? plain,
+    List<double>? corners,
   }) async {
-    album = album.withPhoto(photo.changed(turns: turns, plain: plain));
+    album = album.withPhoto(
+      photo.changed(turns: turns, plain: plain, corners: corners),
+    );
     return this.document;
   }
 
@@ -160,6 +167,7 @@ void main() {
         turns: 0,
         plain: false,
         year: 1985,
+        corners: null,
       ));
 
       album = await store.noteInGallery(album, album.album!.photos[0], 'yer');
@@ -182,6 +190,23 @@ void main() {
       album = await store.addPhoto(album, await shot('uc'));
       expect(album.album!.last, 3);
 
+      // Corners that nobody can be sure of, until they are set by hand.
+      album = await store.addPhoto(
+        album,
+        await shot('dort'),
+        corners: wholePicture,
+        sure: false,
+      );
+      expect(album.album!.photos.last.sure, isFalse);
+      const right = [.1, .1, .9, .1, .1, .9, .9, .9];
+      album = await store.changePhoto(
+        album,
+        album.album!.photos.last,
+        corners: right,
+      );
+      expect(album.album!.photos.last.sure, isTrue);
+      expect(wishes.last.corners, right);
+
       album = await store.resizeAlbum(album, PrintSize.large);
       expect(album.album!.size, PrintSize.large);
       expect(wishes.last.size, PrintSize.large);
@@ -192,7 +217,7 @@ void main() {
       final listed = (await store.list()).single;
       expect((listed.name, listed.folder), ('Köy', 'Aile'));
       expect(listed.album!.toJson(), album.album!.toJson());
-      expect(await File(listed.pagePaths.last).readAsString(), 'uc!');
+      expect(await File(listed.pagePaths.last).readAsString(), 'dort!');
     });
 
     test('a photo that fails leaves the others alone', () async {
@@ -210,6 +235,7 @@ void main() {
     late FakeCamera camera;
     late FakeStore store;
     ScannedDocument? result;
+    var sure = true;
 
     GreyImage photo(int stripe) {
       final bytes = Uint8List(480 * 640)..fillRange(0, 480 * 640, 60);
@@ -232,6 +258,7 @@ void main() {
       camera = FakeCamera();
       store = FakeStore();
       result = null;
+      sure = true;
     });
 
     Future<void> open(WidgetTester tester) async {
@@ -245,7 +272,11 @@ void main() {
                     openAlbum: () async => store.document,
                     store: store,
                     openCamera: () => camera,
-                    cut: (photo) async => (path: '$photo.kesik', found: true),
+                    find: (photo) async => (
+                      path: '$photo.kesik',
+                      corners: wholePicture,
+                      sure: sure,
+                    ),
                   ),
                 ),
               ),
@@ -302,6 +333,40 @@ void main() {
       expect(store.originals.first, '/foto1.jpg.kesik');
     });
 
+    testWidgets('does not take a photo by itself with doubtful edges', (
+      tester,
+    ) async {
+      await open(tester);
+      // One edge goes on and on, like a joint in the table.
+      final image = photo(60);
+      for (var x = 0; x < 480; x++) {
+        for (var y = 480; y < 640; y++) {
+          image.bytes[y * 480 + x] = 200;
+        }
+      }
+      await show(tester, image, 2500);
+      expect(camera.photos, 0);
+    });
+
+    testWidgets('asks for the corners when they are doubtful', (tester) async {
+      sure = false;
+      await open(tester);
+      await tester.tap(find.byKey(const ValueKey('shutter')));
+      await show(tester, table, 300);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Kenarları düzelt'), findsOneWidget);
+      await tester.tap(find.text('Vazgeç'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(
+        find.textContaining('albümden de düzeltebilirsin'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Bitti'));
+      await tester.pumpAndSettle();
+      expect(result!.album!.photos.single.sure, isFalse);
+    });
+
     testWidgets('the button works without edges, and leaving empty is fine', (
       tester,
     ) async {
@@ -316,6 +381,60 @@ void main() {
       await tester.tap(find.text('Bitti'));
       await tester.pumpAndSettle();
       expect(result!.album!.photos, hasLength(1));
+    });
+  });
+
+  group('corners', () {
+    testWidgets('are dragged to where they belong', (tester) async {
+      final folder = Directory.systemTemp.createTempSync('kose');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final file = File('${folder.path}/a.jpg')
+        ..writeAsBytesSync(img.encodeJpg(img.Image(width: 300, height: 400)));
+      List<double>? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async => result = await Navigator.of(context).push(
+                MaterialPageRoute<List<double>>(
+                  builder: (_) => CornersPage(
+                    path: file.path,
+                    corners: const [.2, .2, .8, .2, .2, .8, .8, .8],
+                  ),
+                ),
+              ),
+              child: const Text('aç'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('aç'));
+      for (var i = 0; i < 8; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 60)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      final area = tester.getRect(find.byKey(const ValueKey('corners')));
+      final width = area.width - 40, height = area.height - 40;
+      Offset at(double x, double y) =>
+          area.topLeft + Offset(20 + x * width, 20 + y * height);
+      // The finger need not be exactly on it.
+      final finger = await tester.startGesture(
+        at(.8, .8) + const Offset(10, -10),
+      );
+      await finger.moveBy(Offset(.1 * width, .05 * height));
+      await tester.pump();
+      await finger.up();
+      // A corner cannot be dragged past the others.
+      await tester.dragFrom(at(.2, .2), Offset(width, height));
+      await tester.pump();
+      await tester.tap(find.text('Tamam'));
+      await tester.pumpAndSettle();
+      expect(result![6], closeTo(.9, .01));
+      expect(result![7], closeTo(.85, .01));
+      expect(result!.sublist(2, 6), [.8, .2, .2, .8]);
+      expect(result![0], lessThan(.8));
     });
   });
 

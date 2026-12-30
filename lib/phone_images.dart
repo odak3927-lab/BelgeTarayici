@@ -76,6 +76,13 @@ class PhonePhoto {
     return (width: width, height: height, rgba: rgba);
   }
 
+  /// Saves the whole photo, upright, as a JPEG file.
+  Future<void> save(String path, int quality) => _channel.invokeMethod('save', {
+    'id': _id,
+    'path': path,
+    'quality': quality,
+  });
+
   Future<void> close() => _channel.invokeMethod('close', {'id': _id});
 }
 
