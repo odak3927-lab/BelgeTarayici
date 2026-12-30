@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:belge_tarayici/card_finder.dart';
 import 'package:belge_tarayici/card_fixer.dart';
+import 'package:belge_tarayici/print_border.dart';
 import 'package:belge_tarayici/print_colour.dart';
 import 'package:belge_tarayici/print_finder.dart';
 import 'package:belge_tarayici/print_fixer.dart';
@@ -291,14 +292,14 @@ void main() {
         corners: cut.corners,
       ), uncut);
       final original = read(uncut);
-      expect(original.width / original.height, closeTo(1.46, .05));
-      // The white border is still there on all sides, and no table.
+      expect(original.width / original.height, closeTo(1.49, .05));
+      // Neither the table nor the white border is left on any side.
       for (final (u, v) in [(.5, .01), (.5, .99), (.01, .5), (.99, .5)]) {
         final pixel = original.getPixel(
           (u * original.width).floor(),
           (v * original.height).floor(),
         );
-        expect(pixel.b, greaterThan(150), reason: '$u $v');
+        expect(pixel.b, inInclusiveRange(50, 75), reason: '$u $v');
       }
 
       final out = '${folder.path}/hazir.jpg';
@@ -338,16 +339,74 @@ void main() {
     });
   });
 
-  test('never crops a photo of other proportions', () {
+  test('leaves no white around a photo, whatever its proportions', () {
+    // A square one keeps everybody in it.
     final square = placeOnPaper(1000, 1000, PrintSize.small);
-    expect((square.width, square.height), (1800, 2700));
-    expect((square.wide, square.high, square.top), (1800, 1800, 450));
-    // But a sliver of white would look wrong.
-    final nearly = placeOnPaper(1480, 1000, PrintSize.small);
-    expect(nearly.wide, greaterThanOrEqualTo(2700));
-    expect(nearly.high, greaterThanOrEqualTo(1800));
+    expect((square.width, square.height), (1800, 1800));
+    expect((square.wide, square.high), (1800, 1800));
+    // Usual proportions are brought to the common size.
+    for (final (width, height) in [
+      (1300, 900),
+      (900, 1300),
+      (1800, 1300),
+      (1200, 900),
+      (1520, 1000),
+    ]) {
+      final place = placeOnPaper(width, height, PrintSize.small);
+      expect((
+        place.width,
+        place.height,
+      ), width > height ? (2700, 1800) : (1800, 2700));
+      expect(place.wide, greaterThanOrEqualTo(place.width));
+      expect(place.high, greaterThanOrEqualTo(place.height));
+      expect(place.wide / place.high, closeTo(width / height, .002));
+    }
     final own = placeOnPaper(700, 900, PrintSize.own);
     expect((own.width, own.height), (700, 900));
+  });
+
+  group('white border', () {
+    const width = 1000, height = 700;
+    final corners = [
+      img.Point(0, 0),
+      img.Point(width, 0),
+      img.Point(0, height),
+      img.Point(width, height),
+    ];
+    // Paper around the area, and a sky as light as it in the upper left part.
+    List<img.Point> cut(int border, {bool sky = false, bool wall = false}) {
+      final random = math.Random(2);
+      final photo = img.Image(width: width, height: height, numChannels: 4);
+      for (final p in photo) {
+        final inside =
+            p.x >= border &&
+            p.y >= border &&
+            p.x < width - border &&
+            p.y < height - border;
+        final light =
+            !inside || (sky && p.y < 250 && p.x < 650) || (wall && p.y < 60);
+        final noise = random.nextInt(7);
+        light
+            ? p.setRgba(214 + noise, 208 + noise, 192 + noise, 255)
+            : p.setRgba(90 + noise + p.x ~/ 20, 80 + noise, 60 + noise, 255);
+      }
+      return withoutBorder(photo.toUint8List(), width, height, corners);
+    }
+
+    test('is cut off, also beside a light sky', () {
+      for (final sky in [false, true]) {
+        final [a, _, _, d] = cut(40, sky: sky);
+        for (final off in [a.x - 40, a.y - 40, 960 - d.x, 660 - d.y]) {
+          expect(off, inInclusiveRange(0, 7), reason: 'sky: $sky');
+        }
+      }
+    });
+
+    test('is not made up', () {
+      expect(cut(0), same(corners));
+      expect(cut(0, wall: true), same(corners));
+      expect(cut(0, sky: true), same(corners));
+    });
   });
 
   group('colours', () {

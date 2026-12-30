@@ -144,9 +144,10 @@ class SizeChoice extends StatelessWidget {
       const SizedBox(height: 4),
       Text(
         size == PrintSize.own
-            ? 'Her fotoğraf kendi biçiminde kalır.'
-            : 'Hepsi aynı boyda olur. Oranı farklı olan kesilmez, '
-                  'kenarında beyaz boşluk kalır.',
+            ? 'Her fotoğraf kendi biçiminde kalır, hiç kesilmez.'
+            : 'Hepsi aynı boyda olur, beyaz boşluk kalmaz. Oranı biraz farklı '
+                  'olanın kenarından ince bir şerit kesilir, çok farklı olan '
+                  'kendi biçiminde kalır.',
         style: Theme.of(context).textTheme.bodySmall,
       ),
     ],
@@ -264,7 +265,8 @@ class _AlbumPageState extends State<AlbumPage> {
       context: context,
       builder: (_) => _SizeDialog(size: _album.size),
     );
-    if (size == null || size == _album.size || !mounted) return;
+    // The same size again also brings photos of an older version up to date.
+    if (size == null || !mounted) return;
     final count = _album.photos.length;
     void show(int done) {
       if (!mounted) return;

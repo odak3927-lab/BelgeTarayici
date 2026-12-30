@@ -9,11 +9,17 @@ import 'package:path/path.dart' as p;
 
 import 'card_fixer.dart';
 import 'phone_images.dart';
+import 'print_border.dart';
 import 'print_colour.dart';
 import 'print_finder.dart';
 
-/// The size that all photos of an album get. A photo of other proportions is
-/// not cropped; it gets white paper at two sides.
+/// How much of a photo may be cut off, both sides together, to bring it to the
+/// proportions of the others.
+const _mostCropped = .12;
+
+/// The size that all photos of an album get. A photo of slightly other
+/// proportions loses a strip at two sides, one of very different proportions
+/// keeps them. There is never any white around it.
 enum PrintSize {
   small('10x15', '10×15 cm', long: 2700, short: 1800, centimetres: 15),
   large('13x18', '13×18 cm', long: 2880, short: 2080, centimetres: 18),
@@ -161,7 +167,13 @@ Future<({List<double> corners, bool sure})> _findPrint({
   final ratio = trueRatio(rough, width, height);
   final around = printSurroundings(rough, ratio);
   final seen = await flat(around.corners, around.width, around.height);
-  final corners = await Isolate.run(() => exactPrint(seen, rough, ratio));
+  final edges = await Isolate.run(() => exactPrint(seen, rough, ratio));
+  // Only the photo is wanted, not the white paper around it.
+  final view = borderView(trueRatio(edges, width, height));
+  final paper = await flat(edges, view.width, view.height);
+  final corners = await Isolate.run(
+    () => withoutBorder(paper, view.width, view.height, edges),
+  );
   return (
     corners: [
       for (final corner in corners) ...[
@@ -197,11 +209,15 @@ PaperPlace placeOnPaper(int width, int height, PrintSize size) {
   final lying = width > height;
   final paperWidth = lying ? size.long : size.short;
   final paperHeight = lying ? size.short : size.long;
-  var scale = math.min(paperWidth / width, paperHeight / height);
+  final least = math.min(paperWidth / width, paperHeight / height);
   final full = math.max(paperWidth / width, paperHeight / height);
-  // A hair's breadth of white paper would look like a mistake.
-  if (full / scale < 1.025) scale = full;
-  final wide = (width * scale).round(), high = (height * scale).round();
+  // Losing a strip is fine, but not the people at the edge of the photo.
+  if (1 - least / full > _mostCropped) {
+    final wide = (width * least).round(), high = (height * least).round();
+    return (width: wide, height: high, left: 0, top: 0, wide: wide, high: high);
+  }
+  final wide = math.max(paperWidth, (width * full).round());
+  final high = math.max(paperHeight, (height * full).round());
   return (
     width: paperWidth,
     height: paperHeight,
@@ -219,20 +235,14 @@ Future<void> finishPrint(String original, PrintWish wish, String out) async {
     final colours = wish.plain ? null : PrintColours.of(sized.photo);
     final rgba = colours?.on(sized.photo.rgba) ?? sized.photo.rgba;
     if (place.wide == place.width && place.high == place.height) return rgba;
-    final page = Uint8List(place.width * place.height * 4)
-      ..fillRange(0, place.width * place.height * 4, 255);
-    // Where the photo is a little larger than the paper, its middle counts.
-    final skipX = math.max(0, -place.left), skipY = math.max(0, -place.top);
-    final left = math.max(0, place.left), top = math.max(0, place.top);
-    final wide = math.min(place.width, place.wide);
-    final high = math.min(place.height, place.high);
-    for (var y = 0; y < high; y++) {
-      final to = ((top + y) * place.width + left) * 4;
+    // Where the photo is larger than the paper, its middle counts.
+    final page = Uint8List(place.width * place.height * 4);
+    for (var y = 0; y < place.height; y++) {
       page.setRange(
-        to,
-        to + wide * 4,
+        y * place.width * 4,
+        (y + 1) * place.width * 4,
         rgba,
-        ((skipY + y) * place.wide + skipX) * 4,
+        ((y - place.top) * place.wide - place.left) * 4,
       );
     }
     return page;
