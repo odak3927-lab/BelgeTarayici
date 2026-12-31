@@ -17,6 +17,7 @@ import 'folder_dialogs.dart';
 import 'gallery.dart';
 import 'name_dialog.dart';
 import 'ocr.dart';
+import 'pdf_import.dart';
 import 'photo_album.dart';
 import 'scanner.dart';
 import 'share.dart';
@@ -27,6 +28,8 @@ enum _Safety { save, restore }
 
 enum _Action { text, share, move, rename, delete }
 
+enum _Source { gallery, pdf }
+
 enum _FolderAction { rename, dissolve }
 
 /// The large buttons at the top of the home screen.
@@ -35,7 +38,7 @@ enum _Tool {
   card('Kimlik', Icons.badge_outlined),
   photo('Fotoğraf', Icons.photo_camera_back_outlined),
   text('Metin', Icons.text_snippet_outlined),
-  gallery('Galeri', Icons.photo_library_outlined);
+  bring('İçe aktar', Icons.file_open_outlined);
 
   const _Tool(this.label, this.icon);
 
@@ -55,6 +58,7 @@ class HomePage extends StatefulWidget {
     required this.backup,
     required this.gallery,
     required this.takePhotos,
+    required this.importPdf,
   });
 
   final String version;
@@ -66,6 +70,7 @@ class HomePage extends StatefulWidget {
   final Backup backup;
   final Gallery gallery;
   final TakePhotosFunction takePhotos;
+  final ImportPdfFunction importPdf;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -258,7 +263,7 @@ class _HomePageState extends State<HomePage> {
           ? 'Resimler alınamadı. Başka bir resimle yeniden dene.'
           : 'Tarayıcı açılamadı. İlk kullanımda internet ve Google Play '
                 'hizmetleri gerekir. Biraz sonra yeniden dene. Yine açılmazsa '
-                'sayfanın fotoğrafını çek ve Galeri düğmesiyle ekle.';
+                'sayfanın fotoğrafını çek ve İçe aktar düğmesiyle ekle.';
       _notify('$reason\nAyrıntı: ${scanErrorDetail(error)}');
       return null;
     }
@@ -331,15 +336,79 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<_Source?> _askForSource() => showModalBottomSheet<_Source>(
+    context: context,
+    showDragHandle: true,
+    builder: (context) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined),
+            title: const Text('Galeriden resim'),
+            subtitle: const Text(
+              'Seçtiğin resimler bir belge olur, sayfaları düzeltilir.',
+            ),
+            onTap: () => Navigator.pop(context, _Source.gallery),
+          ),
+          ListTile(
+            leading: const Icon(Icons.picture_as_pdf_outlined),
+            title: const Text('PDF dosyası'),
+            subtitle: const Text(
+              'Telefondaki bir PDF listeye eklenir, içi değişmez.',
+            ),
+            onTap: () => Navigator.pop(context, _Source.pdf),
+          ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    ),
+  );
+
+  Future<void> _importPdf() async {
+    ScannedDocument? added;
+    await _busyWith('PDF alınıyor…', () async {
+      final ImportedPdf? pdf;
+      try {
+        pdf = await widget.importPdf((done, all) {
+          if (!mounted) return;
+          setState(() => _progress = 'PDF alınıyor: ${done + 1} / $all sayfa');
+        });
+      } on PdfImportProblem catch (problem) {
+        return _notify(problem.message);
+      }
+      if (pdf == null) return;
+      try {
+        added = await widget.store.importPdf(
+          pdfPath: pdf.pdfPath,
+          pagePaths: pdf.pagePaths,
+          name: pdf.name,
+          folder: _folder,
+        );
+      } finally {
+        unawaited(
+          pdf.folder.delete(recursive: true).then((_) {}, onError: (_) {}),
+        );
+      }
+      await _reload();
+    }, 'PDF alınamadı. Telefonda boş yer olduğundan emin ol.');
+    if (added case final document? when mounted) await _open(document);
+  }
+
   Future<void> _start(_Tool tool) async {
     if (_scanning) return;
     if (tool == _Tool.photo) return _startAlbum();
+    if (tool == _Tool.bring) {
+      final source = await _askForSource();
+      if (source == null || !mounted || _scanning) return;
+      if (source == _Source.pdf) return _importPdf();
+    }
     setState(() => _scanning = true);
     try {
       final result = await switch (tool) {
         _Tool.scan || _Tool.text => _capture(ScanKind.document),
         _Tool.card => _captureCard(),
-        _Tool.gallery => _capture(ScanKind.gallery),
+        _Tool.bring => _capture(ScanKind.gallery),
         _Tool.photo => throw StateError('Has a way of its own'),
       };
       if (result == null) return;

@@ -8,6 +8,7 @@ import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/main.dart';
 import 'package:belge_tarayici/page_lines.dart';
 import 'package:belge_tarayici/page_viewer.dart';
+import 'package:belge_tarayici/pdf_import.dart';
 import 'package:belge_tarayici/photo_album.dart';
 import 'package:belge_tarayici/receipt.dart';
 import 'package:belge_tarayici/scanner.dart';
@@ -64,6 +65,26 @@ class FakeStore extends DocumentStore {
         year: album.year,
         photos: const [AlbumPhoto(id: 1)],
       ),
+    );
+    documents.add(document);
+    return document;
+  }
+
+  @override
+  Future<ScannedDocument> importPdf({
+    required String pdfPath,
+    required List<String> pagePaths,
+    required String name,
+    String? folder,
+    DateTime? now,
+  }) async {
+    final document = ScannedDocument(
+      directory: Directory('/yok/${documents.length}'),
+      name: name,
+      createdAt: DateTime(2026, 12, 31),
+      pagePaths: pagePaths,
+      folder: folder,
+      imported: true,
     );
     documents.add(document);
     return document;
@@ -329,6 +350,7 @@ void main() {
     WidgetTester tester,
     ScanFunction scan, {
     CardShots? card = (paths: const [], otherScanner: true),
+    ImportPdfFunction? importPdf,
   }) async {
     await tester.pumpWidget(
       BelgeTarayiciApp(
@@ -338,6 +360,7 @@ void main() {
         sharing: sharing,
         backup: backup,
         takePhotos: (_, _, openAlbum, {album}) => openAlbum(),
+        importPdf: importPdf ?? (_) async => null,
         readPage: (path) async {
           readPages.add(path);
           await reading?.future;
@@ -483,11 +506,58 @@ void main() {
     expect(find.text('yazı /1.jpg'), findsOneWidget);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Galeri'));
+    await tester.tap(find.text('İçe aktar'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Galeriden resim'));
     await tester.pumpAndSettle();
     expect(kinds, [ScanKind.document, ScanKind.gallery]);
     expect(store.documents, hasLength(2));
     expect(store.cards, isEmpty);
+  });
+
+  testWidgets('takes in a PDF and shares it as it was', (tester) async {
+    Future<void> bring() async {
+      await tester.tap(find.text('İçe aktar'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('PDF dosyası'));
+      await tester.pumpAndSettle();
+    }
+
+    ImportedPdf? chosen;
+    Object? problem;
+    await start(
+      tester,
+      twoPages,
+      importPdf: (onPage) async {
+        onPage(0, 2);
+        if (problem case final problem?) throw problem;
+        return chosen;
+      },
+    );
+    await bring();
+    expect(store.documents, isEmpty);
+    expect(find.byType(SnackBar), findsNothing);
+    problem = const PdfImportProblem('Bu PDF şifreli.');
+    await bring();
+    expect(find.text('Bu PDF şifreli.'), findsOneWidget);
+    problem = Exception('dolu');
+    await bring();
+    expect(find.textContaining('PDF alınamadı'), findsOneWidget);
+    problem = null;
+    chosen = (
+      folder: Directory('/yok/gecici'),
+      pdfPath: '/a.pdf',
+      pagePaths: ['/1.jpg', '/2.jpg'],
+      name: 'Kira sözleşmesi',
+    );
+    await bring();
+    expect(store.documents.single.name, 'Kira sözleşmesi');
+    readPages.clear();
+    // Opened at once, and nothing has to be read before sharing.
+    await tester.tap(find.byTooltip('Paylaş'));
+    await tester.pumpAndSettle();
+    expect(sharing.shared, ['pdf Kira sözleşmesi']);
+    expect(readPages, isEmpty);
   });
 
   testWidgets('switches to the original scan and back', (tester) async {

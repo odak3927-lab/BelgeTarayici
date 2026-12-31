@@ -28,6 +28,7 @@ class ScannedDocument {
     this.showsOriginal = false,
     this.folder,
     this.album,
+    this.imported = false,
   });
 
   final Directory directory;
@@ -42,6 +43,9 @@ class ScannedDocument {
 
   /// Set when the pages are printed photos. There is no PDF then.
   final PhotoAlbum? album;
+
+  /// Whether the PDF came from outside the app and is still as it was then.
+  final bool imported;
 
   bool get isAlbum => album != null;
 
@@ -70,6 +74,7 @@ class ScannedDocument {
     showsOriginal: showsOriginal,
     folder: folder,
     album: album,
+    imported: imported,
   );
 }
 
@@ -132,7 +137,26 @@ class DocumentStore {
     String title = 'Tarama',
     String? folder,
     DateTime? now,
-  }) async {
+  }) => _add(pdfPath, pagePaths, null, title, folder, now);
+
+  /// Keeps a PDF from outside the app as it is, with a picture of every page.
+  Future<ScannedDocument> importPdf({
+    required String pdfPath,
+    required List<String> pagePaths,
+    required String name,
+    String? folder,
+    DateTime? now,
+  }) => _add(pdfPath, pagePaths, name, '', folder, now);
+
+  /// With a [name] the document counts as imported.
+  Future<ScannedDocument> _add(
+    String? pdfPath,
+    List<String> pagePaths,
+    String? name,
+    String title,
+    String? folder,
+    DateTime? now,
+  ) async {
     final createdAt = now ?? DateTime.now();
     final id = createdAt.microsecondsSinceEpoch.toString();
     final pending = Directory(p.join(root.path, '$_pendingPrefix$id'));
@@ -149,10 +173,11 @@ class DocumentStore {
       }
       await _writeMeta(
         pending,
-        defaultName(createdAt, title),
+        name ?? defaultName(createdAt, title),
         createdAt,
         false,
         folder,
+        imported: name != null,
       );
       // The document appears in the list only once it is complete.
       final saved = await pending.rename(p.join(root.path, id));
@@ -384,7 +409,7 @@ class DocumentStore {
       p.join(root.path, '${createdAt.microsecondsSinceEpoch}'),
     );
     await directory.create(recursive: true);
-    await _writeMeta(directory, name, createdAt, false, folder, album);
+    await _writeMeta(directory, name, createdAt, false, folder, album: album);
     return (await _read(directory))!;
   }
 
@@ -488,7 +513,7 @@ class DocumentStore {
         now.createdAt,
         false,
         now.folder,
-        album,
+        album: album,
       );
       final changed = (await _read(now.directory))!;
       final needed = {
@@ -615,6 +640,7 @@ class DocumentStore {
       document.createdAt,
       original,
       document.folder,
+      imported: document.imported,
     );
     return (await _read(document.directory))!;
   }
@@ -706,7 +732,8 @@ class DocumentStore {
     document.createdAt,
     document.showsOriginal,
     document.folder,
-    document.album,
+    album: document.album,
+    imported: document.imported,
   );
 
   /// Puts [document] into the folder of that name, or into none.
@@ -716,7 +743,8 @@ class DocumentStore {
     document.createdAt,
     document.showsOriginal,
     folder,
-    document.album,
+    album: document.album,
+    imported: document.imported,
   );
 
   Future<void> delete(ScannedDocument document) =>
@@ -773,9 +801,10 @@ class DocumentStore {
     String name,
     DateTime createdAt,
     bool showsOriginal,
-    String? folder, [
+    String? folder, {
     PhotoAlbum? album,
-  ]) async {
+    bool imported = false,
+  }) async {
     final target = p.join(dir.path, _metaFileName);
     final temp = File('$target.tmp');
     await temp.writeAsString(
@@ -785,6 +814,7 @@ class DocumentStore {
         'showsOriginal': showsOriginal,
         'folder': ?folder,
         'album': ?album?.toJson(),
+        if (imported) 'imported': true,
       }),
       flush: true,
     );
@@ -827,6 +857,7 @@ class DocumentStore {
     var name = defaultName(createdAt);
     var showsOriginal = false;
     String? folder;
+    var imported = false;
     try {
       final meta = jsonDecode(
         await File(p.join(dir.path, _metaFileName)).readAsString(),
@@ -836,6 +867,7 @@ class DocumentStore {
       // Missing in documents saved by version 1.0.
       showsOriginal = meta['showsOriginal'] == true;
       folder = meta['folder'] as String?;
+      imported = meta['imported'] == true;
     } catch (_) {
       // Keep the values derived from the folder.
     }
@@ -858,6 +890,7 @@ class DocumentStore {
       hasFixed: hasFixed,
       showsOriginal: showsOriginal,
       folder: folder,
+      imported: imported,
     );
   }
 }

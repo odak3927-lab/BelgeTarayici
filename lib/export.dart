@@ -23,6 +23,7 @@ Future<void> sharePdfs(
   final lines = <String, List<List<PageLine>>>{};
   final unread = <ScannedDocument>[];
   for (final document in documents) {
+    if (document.imported && password == null) continue;
     final saved = await store.savedLines(document);
     saved == null ? unread.add(document) : lines[document.pdfPath] = saved;
   }
@@ -44,6 +45,8 @@ Future<void> sharePdfs(
     if (go != true) return;
   }
   await sharing.pdfs(documents, (document) async {
+    // A PDF from elsewhere is sharper than pictures of its pages.
+    if (document.imported && password == null) return null;
     final read = lines[document.pdfPath];
     final empty = read == null || read.every((page) => page.isEmpty);
     if (empty && password == null) return null;

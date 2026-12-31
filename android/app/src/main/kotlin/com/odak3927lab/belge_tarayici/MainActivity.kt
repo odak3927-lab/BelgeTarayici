@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -64,7 +65,10 @@ class MainActivity : FlutterActivity() {
                             .setType("application/zip")
                             .putExtra(Intent.EXTRA_TITLE, call.argument<String>("name")),
                         result,
-                    ) { save(folder, it) }
+                    ) {
+                        save(folder, it)
+                        true
+                    }
                     // Some apps do not know the type of a zip file.
                     "load" -> chooseFile(
                         Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"),
@@ -73,8 +77,45 @@ class MainActivity : FlutterActivity() {
                         contentResolver.openInputStream(file)!!.use {
                             BackupFile.read(it, folder)
                         }
+                        true
                     }
                     else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "belge_tarayici/pdf")
+            .setMethodCallHandler { call, result ->
+                val pdf = File(call.argument<String>("path")!!)
+                if (call.method == "choose") {
+                    chooseFile(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/pdf"),
+                        result,
+                    ) { file ->
+                        contentResolver.openInputStream(file)!!.use { from ->
+                            pdf.outputStream().use { from.copyTo(it) }
+                        }
+                        nameOf(file)
+                    }
+                } else {
+                    imageWorkers.execute {
+                        try {
+                            val answer: Any? = when (call.method) {
+                                "count" -> PdfPages.count(pdf)
+                                "page" -> {
+                                    PdfPages.save(
+                                        pdf,
+                                        call.argument("index")!!,
+                                        File(call.argument<String>("target")!!),
+                                    )
+                                    null
+                                }
+                                else -> throw IllegalArgumentException(call.method)
+                            }
+                            runOnUiThread { result.success(answer) }
+                        } catch (error: Throwable) {
+                            val code = if (error is SecurityException) "password" else "pdf"
+                            runOnUiThread { result.error(code, error.toString(), null) }
+                        }
+                    }
                 }
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "belge_tarayici/gallery")
@@ -114,6 +155,13 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    /** The name that the app which keeps [file] shows for it. */
+    private fun nameOf(file: Uri): String = runCatching {
+        contentResolver.query(file, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull() ?: ""
+
     private fun mayWrite() = checkSelfPermission(WRITE) == PackageManager.PERMISSION_GRANTED
 
     private fun saveInGallery(call: MethodCall, result: MethodChannel.Result) = imageWorkers.execute {
@@ -140,11 +188,11 @@ class MainActivity : FlutterActivity() {
         waiting?.invoke(results.firstOrNull() == PackageManager.PERMISSION_GRANTED)
     }
 
-    /** Answers with false when no file was chosen, or true after [work] is done. */
+    /** Answers with false when no file was chosen, or with what [work] gives back. */
     private fun chooseFile(
         intent: Intent,
         result: MethodChannel.Result,
-        work: (Uri) -> Unit,
+        work: (Uri) -> Any,
     ) {
         if (onFile != null) return result.error("backup", "busy", null)
         onFile = { file ->
@@ -153,11 +201,12 @@ class MainActivity : FlutterActivity() {
             } else {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 imageWorkers.execute {
-                    val error = runCatching { work(file) }.exceptionOrNull()
+                    val answer = runCatching { work(file) }
+                    val error = answer.exceptionOrNull()
                     runOnUiThread {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         if (error == null) {
-                            result.success(true)
+                            result.success(answer.getOrNull())
                         } else {
                             result.error("backup", error.toString(), null)
                         }
