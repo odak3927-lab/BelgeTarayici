@@ -11,6 +11,7 @@ import 'package:belge_tarayici/page_viewer.dart';
 import 'package:belge_tarayici/pdf_import.dart';
 import 'package:belge_tarayici/photo_album.dart';
 import 'package:belge_tarayici/receipt.dart';
+import 'package:belge_tarayici/received_files.dart';
 import 'package:belge_tarayici/scanner.dart';
 import 'package:belge_tarayici/share.dart';
 import 'package:belge_tarayici/signature.dart';
@@ -296,6 +297,49 @@ class FakeSharing implements Sharing {
   Future<void> text(String text) async => shared.add('metin $text');
 }
 
+class FakeInbox implements Inbox {
+  final images = <String>[];
+  final pdfs = <({String path, String name})>[];
+  int unreadable = 0;
+  void Function()? onArrival;
+
+  @override
+  void listen(void Function() onArrival) => this.onArrival = onArrival;
+
+  @override
+  void stopListening() => onArrival = null;
+
+  @override
+  Future<int> waiting() async => images.length + pdfs.length + unreadable;
+
+  @override
+  Future<ReceivedFiles> take() async {
+    final files = (
+      folder: Directory('/yok/gelen'),
+      images: [...images],
+      pdfs: [...pdfs],
+      unreadable: unreadable,
+    );
+    images.clear();
+    pdfs.clear();
+    unreadable = 0;
+    return files;
+  }
+
+  @override
+  Future<ImportedPdf> openPdf(
+    ({String path, String name}) pdf,
+    void Function(int done, int all) onPage,
+  ) async => pdf.name == 'şifreli'
+      ? throw const PdfImportProblem('Bu PDF şifreli.')
+      : (
+          folder: Directory('/yok/pdf'),
+          pdfPath: pdf.path,
+          pagePaths: ['/1.jpg'],
+          name: pdf.name,
+        );
+}
+
 class FakeBackup implements Backup {
   bool chooses = true;
   bool fails = false;
@@ -333,6 +377,7 @@ void main() {
   late FakeStore store;
   late FakeSharing sharing;
   late FakeBackup backup;
+  late FakeInbox inbox;
   final readPages = <String>[];
   String? problem;
   Completer<void>? reading;
@@ -342,6 +387,7 @@ void main() {
     store = FakeStore();
     sharing = FakeSharing();
     backup = FakeBackup();
+    inbox = FakeInbox();
     readPages.clear();
     problem = null;
   });
@@ -359,6 +405,7 @@ void main() {
         captureCard: (_) async => card,
         sharing: sharing,
         backup: backup,
+        inbox: inbox,
         takePhotos: (_, _, openAlbum, {album}) => openAlbum(),
         importPdf: importPdf ?? (_) async => null,
         readPage: (path) async {
@@ -558,6 +605,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(sharing.shared, ['pdf Kira sözleşmesi']);
     expect(readPages, isEmpty);
+  });
+
+  testWidgets('takes in what other apps send', (tester) async {
+    // The app was started by sending it two pictures.
+    inbox.images.addAll(['/a.jpg', '/b.jpg']);
+    final scan = Completer<ScanResult?>();
+    await start(tester, (_) => scan.future);
+    expect(store.documents.single.pagePaths, ['/a.jpg', '/b.jpg']);
+    expect(store.documents.single.hasFixed, isTrue);
+    expect(find.byTooltip('Paylaş'), findsOneWidget);
+
+    // While a document is open.
+    inbox.pdfs.add((path: '/f.pdf', name: 'Fatura'));
+    inbox.onArrival!();
+    await tester.pumpAndSettle();
+    expect(store.documents.last.imported, isTrue);
+    expect(find.text('Fatura'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+
+    // During a scan it waits, and nothing gets lost.
+    await tester.tap(find.text('Tara'));
+    await tester.pump();
+    inbox.pdfs.addAll([
+      (path: '/1.pdf', name: 'bir'),
+      (path: '/2.pdf', name: 'şifreli'),
+      (path: '/3.pdf', name: 'üç'),
+    ]);
+    inbox.onArrival!();
+    await tester.pump();
+    expect(store.documents, hasLength(2));
+    scan.complete(null);
+    await tester.pumpAndSettle();
+    expect([for (final d in store.documents.skip(2)) d.name], ['bir', 'üç']);
+
+    inbox.unreadable = 1;
+    inbox.onArrival!();
+    await tester.pumpAndSettle();
+    expect(store.documents, hasLength(4));
   });
 
   testWidgets('switches to the original scan and back', (tester) async {

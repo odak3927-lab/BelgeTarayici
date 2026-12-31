@@ -18,6 +18,13 @@ object PdfPages {
     /** Of the longer side, so that a poster does not use up the memory. */
     private const val MOST_PIXELS = 3500f
 
+    /** Whether the file says that it is a PDF, whatever its name or type. */
+    fun isPdf(file: File): Boolean = file.inputStream().use {
+        val start = ByteArray(1024)
+        val length = it.read(start)
+        length > 0 && "%PDF-" in String(start, 0, length, Charsets.ISO_8859_1)
+    }
+
     fun count(pdf: File): Int = open(pdf) { it.pageCount }
 
     /** Saves the page at [index], counted from zero, as a JPEG file at [target]. */

@@ -19,6 +19,7 @@ import 'name_dialog.dart';
 import 'ocr.dart';
 import 'pdf_import.dart';
 import 'photo_album.dart';
+import 'received_files.dart';
 import 'scanner.dart';
 import 'share.dart';
 import 'text_page.dart';
@@ -59,6 +60,7 @@ class HomePage extends StatefulWidget {
     required this.gallery,
     required this.takePhotos,
     required this.importPdf,
+    required this.inbox,
   });
 
   final String version;
@@ -71,6 +73,7 @@ class HomePage extends StatefulWidget {
   final Gallery gallery;
   final TakePhotosFunction takePhotos;
   final ImportPdfFunction importPdf;
+  final Inbox inbox;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -117,7 +120,53 @@ class _HomePageState extends State<HomePage> {
     _guard(() async {
       _look = await widget.store.listLook();
       await _reload();
-    }, 'Taramalar okunamadı.');
+    }, 'Taramalar okunamadı.').then((_) => _receive());
+    widget.inbox.listen(_receive);
+  }
+
+  /// Takes in what another app has sent. Waits while something else is saved.
+  Future<void> _receive() async {
+    if (_scanning || !mounted) return;
+    try {
+      if (await widget.inbox.waiting() == 0) return;
+    } catch (error) {
+      return debugPrint('Nothing can be received: $error');
+    }
+    if (_scanning || !mounted) return;
+    // The progress above the list cannot be seen from another page.
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) {
+      _notify('Gönderilen dosya alınıyor…');
+    }
+    final added = <ScannedDocument>[];
+    await _busyWith('Gönderilen dosya alınıyor…', () async {
+      final files = await widget.inbox.take();
+      final problems = <String>{
+        if (files.unreadable > 0)
+          'Gönderilen dosya açılamadı. Yalnızca resim ve PDF alınabilir.',
+      };
+      try {
+        if (files.images.isNotEmpty) {
+          added.add(
+            await _save((pdfPath: null, pagePaths: files.images), card: false),
+          );
+        }
+        for (final file in files.pdfs) {
+          try {
+            added.add(
+              await _keepPdf(await widget.inbox.openPdf(file, _onPage)),
+            );
+          } on PdfImportProblem catch (problem) {
+            problems.add(problem.message);
+          }
+        }
+      } finally {
+        _discard(files.folder);
+      }
+      if (problems.isNotEmpty) _notify(problems.join('\n'));
+    }, 'Gönderilen dosya alınamadı. Telefonda boş yer olduğundan emin ol.');
+    if (!mounted) return;
+    if (added.length == 1) await _open(added.single);
+    if (added.length > 1) _notify('${added.length} belge listeye eklendi.');
   }
 
   /// Shows the list in another way and remembers that.
@@ -140,6 +189,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    widget.inbox.stopListening();
     _lifecycle.dispose();
     _search.dispose();
     super.dispose();
@@ -368,31 +418,61 @@ class _HomePageState extends State<HomePage> {
   Future<void> _importPdf() async {
     ScannedDocument? added;
     await _busyWith('PDF alınıyor…', () async {
-      final ImportedPdf? pdf;
       try {
-        pdf = await widget.importPdf((done, all) {
-          if (!mounted) return;
-          setState(() => _progress = 'PDF alınıyor: ${done + 1} / $all sayfa');
-        });
+        final pdf = await widget.importPdf(_onPage);
+        if (pdf != null) added = await _keepPdf(pdf);
       } on PdfImportProblem catch (problem) {
-        return _notify(problem.message);
+        _notify(problem.message);
       }
-      if (pdf == null) return;
-      try {
-        added = await widget.store.importPdf(
-          pdfPath: pdf.pdfPath,
-          pagePaths: pdf.pagePaths,
-          name: pdf.name,
-          folder: _folder,
-        );
-      } finally {
-        unawaited(
-          pdf.folder.delete(recursive: true).then((_) {}, onError: (_) {}),
-        );
-      }
-      await _reload();
     }, 'PDF alınamadı. Telefonda boş yer olduğundan emin ol.');
     if (added case final document? when mounted) await _open(document);
+  }
+
+  void _onPage(int done, int all) {
+    if (!mounted) return;
+    setState(() => _progress = 'PDF alınıyor: ${done + 1} / $all sayfa');
+  }
+
+  Future<ScannedDocument> _keepPdf(ImportedPdf pdf) async {
+    try {
+      final document = await widget.store.importPdf(
+        pdfPath: pdf.pdfPath,
+        pagePaths: pdf.pagePaths,
+        name: pdf.name,
+        folder: _folder,
+      );
+      await _reload();
+      return document;
+    } finally {
+      _discard(pdf.folder);
+    }
+  }
+
+  void _discard(Directory folder) =>
+      unawaited(folder.delete(recursive: true).then((_) {}, onError: (_) {}));
+
+  /// Saves [result] and corrects its pages.
+  Future<ScannedDocument> _save(ScanResult result, {required bool card}) async {
+    // Saved before it is corrected, so the scan is safe whatever happens.
+    var document = await widget.store.add(
+      pdfPath: result.pdfPath,
+      pagePaths: result.pagePaths,
+      title: card ? 'Kimlik' : 'Tarama',
+      folder: _folder,
+    );
+    if (result.pdfPath == null) deleteCopies(result.pagePaths);
+    if (mounted) setState(() => _progress = 'Sayfalar düzenleniyor…');
+    await _reload();
+    try {
+      document = await (card
+          ? widget.store.addCardPage(document)
+          : widget.store.addFixed(document));
+    } catch (error, stack) {
+      debugPrint('Correction failed: $error\n$stack');
+      _notify('Sayfalar düzeltilemedi, tarama olduğu gibi kaydedildi.');
+    }
+    await _reload();
+    return document;
   }
 
   Future<void> _start(_Tool tool) async {
@@ -412,27 +492,8 @@ class _HomePageState extends State<HomePage> {
         _Tool.photo => throw StateError('Has a way of its own'),
       };
       if (result == null) return;
-      final card = tool == _Tool.card;
       await _guard(() async {
-        // Saved before it is corrected, so the scan is safe whatever happens.
-        var document = await widget.store.add(
-          pdfPath: result.pdfPath,
-          pagePaths: result.pagePaths,
-          title: card ? 'Kimlik' : 'Tarama',
-          folder: _folder,
-        );
-        if (result.pdfPath == null) deleteCopies(result.pagePaths);
-        if (mounted) setState(() => _progress = 'Sayfalar düzenleniyor…');
-        await _reload();
-        try {
-          document = await (card
-              ? widget.store.addCardPage(document)
-              : widget.store.addFixed(document));
-        } catch (error, stack) {
-          debugPrint('Correction failed: $error\n$stack');
-          _notify('Sayfalar düzeltilemedi, tarama olduğu gibi kaydedildi.');
-        }
-        await _reload();
+        final document = await _save(result, card: tool == _Tool.card);
         final stillListed = _documents?.any(
           (other) => other.directory.path == document.directory.path,
         );
@@ -454,6 +515,7 @@ class _HomePageState extends State<HomePage> {
           _progress = null;
         });
         unawaited(_readForSearch());
+        unawaited(_receive());
       }
     }
   }
@@ -496,6 +558,7 @@ class _HomePageState extends State<HomePage> {
       _progress = null;
     });
     unawaited(_readForSearch());
+    unawaited(_receive());
   }
 
   Future<void> _backUp() async {
@@ -594,10 +657,12 @@ class _HomePageState extends State<HomePage> {
   );
 
   Future<void> _show(ScannedDocument document, Widget page) async {
+    // A document that came in may lie over another page.
+    final before = _covered;
     _covered = true;
     await Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (_) => page));
-    _covered = false;
+    _covered = before;
     // The user may have changed the pages, or had the text read.
     _texts.remove(document.directory.path);
     if (p.isWithin(document.directory.path, _partial.path)) {

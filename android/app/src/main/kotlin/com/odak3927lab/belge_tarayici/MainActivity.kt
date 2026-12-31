@@ -5,8 +5,10 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.Log
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -27,6 +29,54 @@ class MainActivity : FlutterActivity() {
 
     /** What to do once the user has allowed writing to the gallery, or not. */
     private var onPermission: ((Boolean) -> Unit)? = null
+
+    /** What other apps have sent and Dart has not taken yet. */
+    private val received = mutableListOf<Uri>()
+    private var receiver: MethodChannel? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // Not again when Android brings back a window that was closed before.
+        val old = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !old) receive(intent)
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (receive(intent)) receiver?.invokeMethod("came", null)
+    }
+
+    private fun receive(intent: Intent): Boolean {
+        val clip = intent.clipData
+        if (intent.action != RECEIVED || clip == null) return false
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i).uri?.takeIf { it.scheme == "content" }?.let(received::add)
+        }
+        return true
+    }
+
+    /** Copies [files] into [folder] and says what each one is. */
+    private fun take(files: List<Uri>, folder: File, images: PhoneImages) =
+        files.mapIndexed { index, file ->
+            val copy = File(folder, "gelen_$index")
+            try {
+                contentResolver.openInputStream(file)!!.use { from ->
+                    copy.outputStream().use { from.copyTo(it) }
+                }
+                if (PdfPages.isPdf(copy)) {
+                    mapOf("kind" to "pdf", "path" to copy.path, "name" to nameOf(file))
+                } else {
+                    val page = File(folder, "gelen_$index.jpg")
+                    images.savePage(copy, page)
+                    copy.delete()
+                    mapOf("kind" to "image", "path" to page.path)
+                }
+            } catch (error: Throwable) {
+                Log.w("belge_tarayici", "Not taken in", error)
+                copy.delete()
+                mapOf("kind" to "other")
+            }
+        }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -142,6 +192,22 @@ class MainActivity : FlutterActivity() {
                 result.success(null)
             }
         val images = PhoneImages()
+        receiver = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "belge_tarayici/received")
+        receiver!!.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "waiting" -> result.success(received.size)
+                "take" -> {
+                    val files = received.toList()
+                    received.clear()
+                    val folder = File(call.argument<String>("folder")!!)
+                    imageWorkers.execute {
+                        val taken = take(files, folder, images)
+                        runOnUiThread { result.success(taken) }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "belge_tarayici/images")
             .setMethodCallHandler { call, result ->
                 imageWorkers.execute {
@@ -295,10 +361,13 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
-    private companion object {
+    companion object {
+        /** The action of files that ReceiveActivity passes on. */
+        const val RECEIVED = "com.odak3927lab.belge_tarayici.RECEIVED"
+
         /** Unlike any number that the libraries use. */
-        const val CHOOSE_FILE = 0x4245
-        const val ALLOW_WRITING = 0x4246
-        const val WRITE = Manifest.permission.WRITE_EXTERNAL_STORAGE
+        private const val CHOOSE_FILE = 0x4245
+        private const val ALLOW_WRITING = 0x4246
+        private const val WRITE = Manifest.permission.WRITE_EXTERNAL_STORAGE
     }
 }

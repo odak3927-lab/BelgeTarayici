@@ -6,7 +6,7 @@ Android telefonlar için sade bir belge tarayıcı.
 - Eğri satırları düzeltir, kâğıdı beyazlatır, yan sayfayı ve kenar gölgelerini temizler. Orijinal tarama da saklanır.
 - Taramadaki yazıyı telefonda, kopyalanabilir metne çevirir.
 - Kimlik ve benzeri kartların iki yüzünü gerçek boyutunda tek A4 sayfaya yerleştirir.
-- Galerideki resimleri ve telefondaki PDF dosyalarını içe aktarır.
+- Galerideki resimleri ve telefondaki PDF dosyalarını içe aktarır. Başka uygulamalardaki resim ve PDF'ler "Paylaş" ya da "Birlikte aç" ile buraya gönderilebilir.
 - Eski basılı fotoğrafları arka arkaya çeker, kenarından ve beyaz çerçevesinden keser, hiçbir yerini eksiltmeden kendi oranında saklar (istenirse hepsini 10×15 ya da 13×18 yapar), solmuş renklerini canlandırır ve telefonun galerisine kaydeder. Kenarlardan emin olmadığında kendisi çekmez; köşeler elle de düzeltilebilir, sonradan da. Aslı da saklanır.
 - Birden çok sayfayı tek PDF'te toplar. PDF'in içinde arama yapılabilir, yazısı seçilip kopyalanabilir.
 - Taramadaki yazıyı Word belgesi olarak da verir.

@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Shader
 import android.media.ExifInterface
 import java.io.ByteArrayOutputStream
@@ -14,6 +15,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -60,6 +62,24 @@ class PhoneImages {
             "grey" to grey,
             "rgba" to if (colour) bytes(exact) else null,
         )
+    }
+
+    /** Saves the picture at [from], whatever its format, as an upright JPEG page. */
+    fun savePage(from: File, to: File) {
+        val picture = upright(from.path)
+        val scale = min(1f, min(3000f / picture.width, 4000f / picture.height))
+        val page = Bitmap.createBitmap(
+            max(1, (picture.width * scale).roundToInt()),
+            max(1, (picture.height * scale).roundToInt()),
+            Bitmap.Config.ARGB_8888,
+        )
+        // Some pictures have parts that are clear.
+        page.eraseColor(Color.WHITE)
+        val whole = Rect(0, 0, page.width, page.height)
+        Canvas(page).drawBitmap(picture, null, whole, Paint(Paint.FILTER_BITMAP_FLAG))
+        picture.recycle()
+        to.outputStream().use { page.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        page.recycle()
     }
 
     /** The area between four [corners] of the photo, as if seen from above. */

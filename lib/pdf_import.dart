@@ -45,6 +45,21 @@ Future<ImportedPdf?> importPdfOnPhone(
       await folder.delete(recursive: true);
       return null;
     }
+    return await openPdfIn(folder, pdf, name, onPage);
+  } catch (_) {
+    if (await folder.exists()) await folder.delete(recursive: true);
+    rethrow;
+  }
+}
+
+/// Makes pictures of the pages of [pdf] in [folder], which goes when it fails.
+Future<ImportedPdf> openPdfIn(
+  Directory folder,
+  String pdf,
+  String name,
+  void Function(int done, int all) onPage,
+) async {
+  try {
     final all = await _pageCount(pdf);
     if (all > mostPdfPages) {
       throw PdfImportProblem(

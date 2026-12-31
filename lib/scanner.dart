@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:google_mlkit_document_scanner/google_mlkit_document_scanner.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
+import 'package:image_picker_android/image_picker_android.dart';
+import 'package:image_picker_platform_interface/image_picker_platform_interface.dart'
+    show ImagePickerPlatform;
 import 'package:path/path.dart' as p;
 
 /// Temporary files produced by one scan. The PDF is missing when the pages did
@@ -65,6 +68,11 @@ Future<ScanResult?> _scan(ScanKind kind) async {
 }
 
 Future<ScanResult?> _pickImages() async {
+  // Android's file window has a button on every picture that opens it in some
+  // other app instead of choosing it. The photo picker has not.
+  if (ImagePickerPlatform.instance case final ImagePickerAndroid android) {
+    android.useAndroidPhotoPicker = true;
+  }
   // Resizing also turns formats such as HEIC into JPEG or PNG.
   final picked = await ImagePicker().pickMultiImage(
     maxWidth: 3000,
