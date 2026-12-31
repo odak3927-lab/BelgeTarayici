@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -8,6 +9,7 @@ import 'album_page.dart';
 import 'arrange_page.dart';
 import 'backup.dart';
 import 'card_page.dart';
+import 'document_order.dart';
 import 'document_page.dart';
 import 'document_store.dart';
 import 'export.dart';
@@ -70,7 +72,9 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  /// All documents, in the order the user has chosen.
   List<ScannedDocument>? _documents;
+  ListLook _look = defaultLook;
   final _search = TextEditingController();
   bool _scanning = false;
 
@@ -105,7 +109,28 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onResume: _readForSearch);
-    _guard(_reload, 'Taramalar okunamadı.');
+    _guard(() async {
+      _look = await widget.store.listLook();
+      await _reload();
+    }, 'Taramalar okunamadı.');
+  }
+
+  /// Shows the list in another way and remembers that.
+  Future<void> _changeLook(ListLook look) async {
+    setState(() {
+      _look = look;
+      if (_documents case final documents?) {
+        // A copy, because _reload may be going through the old one.
+        _documents = [...documents];
+        sortDocuments(_documents!, look.order);
+      }
+    });
+    try {
+      await widget.store.saveListLook(look);
+    } catch (error) {
+      // Only the next start of the app will not know it.
+      debugPrint('The look of the list was not kept: $error');
+    }
   }
 
   @override
@@ -120,6 +145,7 @@ class _HomePageState extends State<HomePage> {
     final lastBackup = await widget.store.lastBackup();
     if (!mounted) return;
     setState(() {
+      sortDocuments(documents, _look.order);
       _documents = documents;
       _lastBackup = lastBackup;
       final folders = {for (final document in documents) document.folder};
@@ -911,13 +937,15 @@ class _HomePageState extends State<HomePage> {
             children: [
               Expanded(
                 child: Text(
-                  _folder ?? 'Son belgeler',
+                  // A search looks into all folders.
+                  '${_words.isNotEmpty ? 'Bulunan' : _folder ?? 'Belgeler'} '
+                  '(${found.length})',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
               ),
-              if (_folder != null && _chosen == null)
+              if (_folder != null && _chosen == null && _words.isEmpty)
                 PopupMenuButton<_FolderAction>(
                   tooltip: 'Klasör menüsü',
                   icon: const Icon(Icons.edit_outlined),
@@ -933,11 +961,38 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ],
                 ),
+              PopupMenuButton<DocumentOrder>(
+                tooltip: 'Sırala',
+                icon: const Icon(Icons.sort),
+                initialValue: _look.order,
+                onSelected: (order) =>
+                    _changeLook((order: order, grid: _look.grid)),
+                itemBuilder: (_) => [
+                  for (final order in DocumentOrder.values)
+                    CheckedPopupMenuItem(
+                      value: order,
+                      checked: order == _look.order,
+                      child: Text(order.label),
+                    ),
+                ],
+              ),
+              // What a search has found is always a list, to show the words.
+              if (_words.isEmpty)
+                IconButton(
+                  onPressed: () =>
+                      _changeLook((order: _look.order, grid: !_look.grid)),
+                  tooltip: _look.grid ? 'Liste görünümü' : 'Izgara görünümü',
+                  icon: Icon(
+                    _look.grid
+                        ? Icons.view_list_outlined
+                        : Icons.grid_view_outlined,
+                  ),
+                ),
               if (_chosen == null)
-                TextButton.icon(
+                IconButton(
                   onPressed: () => setState(() => _chosen = {}),
-                  icon: const Icon(Icons.check_box_outlined),
-                  label: const Text('Seç'),
+                  tooltip: 'Seç',
+                  icon: const Icon(Icons.library_add_check_outlined),
                 ),
             ],
           ),
@@ -993,7 +1048,11 @@ class _HomePageState extends State<HomePage> {
                         icon: Icons.search_off,
                         text: 'Belgelerin adında ve içinde bulunamadı.',
                       )
+              : _look.grid && _words.isEmpty
+              ? _grid(found)
               : ListView.builder(
+                  // Another order starts at the top again.
+                  key: ValueKey(_look.order),
                   // Room for the scan button under the last row.
                   padding: const EdgeInsets.only(bottom: 96),
                   itemCount: found.length,
@@ -1003,6 +1062,77 @@ class _HomePageState extends State<HomePage> {
       ],
     );
   }
+
+  String _pageCount(ScannedDocument document) =>
+      '${document.pagePaths.length} '
+      '${document.isAlbum ? 'fotoğraf' : 'sayfa'}';
+
+  Widget _grid(List<ScannedDocument> documents) => LayoutBuilder(
+    builder: (context, constraints) {
+      const side = 12.0, gap = 12.0;
+      final columns = math.max(2, constraints.maxWidth ~/ 180);
+      final width =
+          (constraints.maxWidth - 2 * side - (columns - 1) * gap) / columns;
+      return GridView.builder(
+        key: ValueKey(_look.order),
+        // Room for the scan button under the last row.
+        padding: const EdgeInsets.fromLTRB(side, 4, side, 96),
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: columns,
+          mainAxisSpacing: gap,
+          crossAxisSpacing: gap,
+          mainAxisExtent:
+              width * _GridTile.pictureShape +
+              _GridTile.textHeight(MediaQuery.textScalerOf(context)),
+        ),
+        itemCount: documents.length,
+        itemBuilder: (_, index) {
+          final document = documents[index];
+          final chosen = _chosen?.contains(document.directory.path);
+          return _GridTile(
+            key: ValueKey(document.directory.path),
+            document: document,
+            details: [
+              _pageCount(document),
+              formatDate(document.createdAt).split(' ').first,
+              if (_folder == null) ?document.folder,
+            ].join(' · '),
+            chosen: chosen ?? false,
+            onTap: () => chosen == null ? _open(document) : _choose(document),
+            onLongPress: () => _choose(document),
+            button: _button(document),
+          );
+        },
+      );
+    },
+  );
+
+  /// The menu of [document], or its tick while choosing.
+  Widget _button(ScannedDocument document) => _chosen != null
+      ? Checkbox(
+          value: _chosen!.contains(document.directory.path),
+          onChanged: (_) => _choose(document),
+        )
+      : PopupMenuButton<_Action>(
+          onSelected: (action) => _run(action, document),
+          itemBuilder: (_) => [
+            if (!document.isAlbum)
+              const PopupMenuItem(
+                value: _Action.text,
+                child: Text('Metne çevir'),
+              ),
+            const PopupMenuItem(value: _Action.share, child: Text('Paylaş')),
+            const PopupMenuItem(
+              value: _Action.move,
+              child: Text('Klasöre taşı'),
+            ),
+            const PopupMenuItem(
+              value: _Action.rename,
+              child: Text('Yeniden adlandır'),
+            ),
+            const PopupMenuItem(value: _Action.delete, child: Text('Sil')),
+          ],
+        );
 
   Widget _tile(ScannedDocument document) {
     final chosen = _chosen;
@@ -1014,7 +1144,7 @@ class _HomePageState extends State<HomePage> {
     final folder = _folder == null || words.isNotEmpty ? document.folder : null;
     final details = [
       formatDate(document.createdAt),
-      '${document.pagePaths.length} ${document.isAlbum ? 'fotoğraf' : 'sayfa'}',
+      _pageCount(document),
       ?folder,
     ].join(' · ');
     return ListTile(
@@ -1039,34 +1169,7 @@ class _HomePageState extends State<HomePage> {
           ? _open(document, startPage: page ?? 0, search: _search.text)
           : _choose(document),
       onLongPress: () => _choose(document),
-      trailing: chosen != null
-          ? Checkbox(
-              value: chosen.contains(document.directory.path),
-              onChanged: (_) => _choose(document),
-            )
-          : PopupMenuButton<_Action>(
-              onSelected: (action) => _run(action, document),
-              itemBuilder: (_) => [
-                if (!document.isAlbum)
-                  const PopupMenuItem(
-                    value: _Action.text,
-                    child: Text('Metne çevir'),
-                  ),
-                const PopupMenuItem(
-                  value: _Action.share,
-                  child: Text('Paylaş'),
-                ),
-                const PopupMenuItem(
-                  value: _Action.move,
-                  child: Text('Klasöre taşı'),
-                ),
-                const PopupMenuItem(
-                  value: _Action.rename,
-                  child: Text('Yeniden adlandır'),
-                ),
-                const PopupMenuItem(value: _Action.delete, child: Text('Sil')),
-              ],
-            ),
+      trailing: _button(document),
     );
   }
 }
@@ -1171,21 +1274,116 @@ class _ToolButton extends StatelessWidget {
   }
 }
 
+/// A document in the grid: its first page large, the name below.
+class _GridTile extends StatelessWidget {
+  const _GridTile({
+    super.key,
+    required this.document,
+    required this.details,
+    required this.chosen,
+    required this.onTap,
+    required this.onLongPress,
+    required this.button,
+  });
+
+  /// The height of the picture in parts of its width.
+  static const pictureShape = 1.2;
+
+  /// Two lines for the name and two for the details.
+  static double textHeight(TextScaler scaler) =>
+      math.max(48, scaler.scale(14) * 1.43 * 2) +
+      scaler.scale(12) * 1.34 * 2 +
+      12;
+
+  final ScannedDocument document;
+  final String details;
+  final bool chosen;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+  final Widget button;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Material(
+      color: chosen ? colors.primaryContainer : colors.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: _Thumbnail(
+                path: document.pagePaths.firstOrNull,
+                large: true,
+                // The heading tells pages apart, the middle photos.
+                alignment: document.isAlbum
+                    ? Alignment.center
+                    : Alignment.topCenter,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      document.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ),
+                  button,
+                ],
+              ),
+            ),
+            SizedBox(
+              height: MediaQuery.textScalerOf(context).scale(12) * 1.34 * 2 + 8,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Text(
+                  details,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _Thumbnail extends StatelessWidget {
-  const _Thumbnail({required this.path});
+  const _Thumbnail({
+    required this.path,
+    this.large = false,
+    this.alignment = Alignment.center,
+  });
 
   final String? path;
+
+  /// As wide as there is room, for the grid.
+  final bool large;
+  final Alignment alignment;
 
   @override
   Widget build(BuildContext context) {
     const placeholder = Icon(Icons.description_outlined);
     final path = this.path;
     return Container(
-      width: 44,
-      height: 56,
+      width: large ? double.infinity : 44,
+      height: large ? double.infinity : 56,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(large ? 12 : 4),
         border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
       ),
       child: path == null
@@ -1193,7 +1391,8 @@ class _Thumbnail extends StatelessWidget {
           : Image.file(
               File(path),
               fit: BoxFit.cover,
-              cacheWidth: 160,
+              alignment: alignment,
+              cacheWidth: large ? 540 : 160,
               errorBuilder: (_, _, _) => placeholder,
             ),
     );

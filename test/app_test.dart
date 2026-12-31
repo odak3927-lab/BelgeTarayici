@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:belge_tarayici/backup.dart';
 import 'package:belge_tarayici/card_page.dart';
+import 'package:belge_tarayici/document_order.dart';
 import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/main.dart';
 import 'package:belge_tarayici/page_lines.dart';
@@ -215,6 +216,14 @@ class FakeStore extends DocumentStore {
   @override
   Future<void> moveTo(ScannedDocument document, String? folder) async =>
       _change(document, folder: () => folder);
+
+  ListLook look = defaultLook;
+
+  @override
+  Future<ListLook> listLook() async => look;
+
+  @override
+  Future<void> saveListLook(ListLook look) async => this.look = look;
 
   DateTime? backedUp;
 
@@ -569,10 +578,10 @@ void main() {
     await tester.enterText(find.byType(TextField).last, 'Boş');
     await tester.tap(find.text('Kaydet'));
     await tester.pumpAndSettle();
-    expect(find.text('Son belgeler'), findsNothing);
+    expect(find.textContaining('Belgeler ('), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('Son belgeler'), findsOneWidget);
+    expect(find.textContaining('Belgeler ('), findsOneWidget);
   });
 
   testWidgets('sorts documents into folders', (tester) async {
@@ -629,6 +638,89 @@ void main() {
     await tester.pumpAndSettle();
     expect([for (final d in store.documents) d.folder], [null, null, null]);
     expect(find.byType(ListTile), findsNWidgets(3));
+  });
+
+  testWidgets('sorts the documents and remembers it', (tester) async {
+    for (final (index, name) in ['Zeytin', 'Çay', 'Ders 10'].indexed) {
+      store.documents.add(
+        ScannedDocument(
+          directory: Directory('/yok/$index'),
+          name: name,
+          createdAt: DateTime(2026, 12, 1 + index),
+          pagePaths: const ['/1.jpg'],
+        ),
+      );
+    }
+    List<String> names() => [
+      for (final tile in tester.widgetList<ListTile>(find.byType(ListTile)))
+        (tile.title! as Text).data!,
+    ];
+    await start(tester, twoPages);
+    expect(find.text('Belgeler (3)'), findsOneWidget);
+    expect(names(), ['Ders 10', 'Çay', 'Zeytin']);
+    for (final (label, expected) in [
+      ('Ada göre (A-Z)', ['Çay', 'Ders 10', 'Zeytin']),
+      ('Ada göre (Z-A)', ['Zeytin', 'Ders 10', 'Çay']),
+      ('En yeni önce', ['Ders 10', 'Çay', 'Zeytin']),
+      ('En eski önce', ['Zeytin', 'Çay', 'Ders 10']),
+    ]) {
+      await tester.tap(find.byTooltip('Sırala'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      expect(names(), expected);
+    }
+    // As after closing the app.
+    await tester.pumpWidget(const SizedBox());
+    await start(tester, twoPages);
+    expect(names(), ['Zeytin', 'Çay', 'Ders 10']);
+  });
+
+  testWidgets('shows the documents as a grid', (tester) async {
+    // A narrow phone with large letters.
+    tester.view
+      ..physicalSize = const Size(320, 640)
+      ..devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (var i = 0; i < 3; i++) {
+      await store.add(
+        pdfPath: null,
+        pagePaths: ['/$i.jpg'],
+        title: 'Uzun adı iki satıra sığmayan sözleşme',
+        folder: 'Kira',
+      );
+    }
+    await start(tester, twoPages);
+    await tester.tap(find.byTooltip('Izgara görünümü'));
+    await tester.pumpAndSettle();
+    expect(store.look.grid, isTrue);
+    expect(find.byType(GridView), findsOneWidget);
+    expect(find.byType(ListTile), findsNothing);
+    expect(find.text('1 sayfa · 26.12.2026 · Kira'), findsWidgets);
+
+    // The search needs lines, for the words it has found.
+    await tester.enterText(find.byType(TextField), 'sözleşme');
+    await tester.pumpAndSettle();
+    expect(find.byType(GridView), findsNothing);
+    expect(find.text('Bulunan (3)'), findsOneWidget);
+    expect(find.byTooltip('Liste görünümü'), findsNothing);
+    await tester.tap(find.byTooltip('Aramayı temizle'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Seç'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Checkbox).first);
+    await tester.pumpAndSettle();
+    expect(find.text('1 seçildi'), findsOneWidget);
+    await tester.tap(find.byTooltip('Vazgeç'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_vert).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Metne çevir'));
+    await tester.pumpAndSettle();
+    expect(find.text('yazı /0.jpg'), findsOneWidget);
   });
 
   testWidgets('says when the Turkish correction did not run', (tester) async {
@@ -807,7 +899,7 @@ void main() {
       await store.rename(added, name);
     }
     await start(tester, twoPages);
-    await tester.tap(find.text('Seç'));
+    await tester.tap(find.byTooltip('Seç'));
     await tester.pumpAndSettle();
     expect(find.byType(Checkbox), findsNWidgets(3));
     await tester.tap(find.byType(Checkbox).at(0));

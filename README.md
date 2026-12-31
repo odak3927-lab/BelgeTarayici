@@ -11,6 +11,7 @@ Android telefonlar için sade bir belge tarayıcı.
 - Birden çok sayfayı tek PDF'te toplar. PDF'in içinde arama yapılabilir, yazısı seçilip kopyalanabilir.
 - Taramadaki yazıyı Word belgesi olarak da verir.
 - Taramaları listeler, yeniden adlandırır, klasörlere ayırır, siler ve paylaşır.
+- Listeyi tarihe ya da ada göre sıralar, belgeleri istenirse büyük resimlerle ızgarada gösterir ve bu seçimi hatırlar.
 - Belgelerin adında ve içindeki yazıda arar, bulduğu sayfayı açar.
 - Açık belgenin içinde arar, bulduğu yerleri sayfada işaretler.
 - Belgeleri tek belgede birleştirir, sayfaların sırasını değiştirir, sayfa siler.

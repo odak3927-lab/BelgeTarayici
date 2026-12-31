@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'document_fixer.dart';
+import 'document_order.dart';
 import 'page_lines.dart';
 import 'photo_album.dart';
 import 'print_fixer.dart';
@@ -579,6 +580,30 @@ class DocumentStore {
 
   Future<void> saveSignature(Signature signature) =>
       _replace(_signatureFile, jsonEncode(signature.toJson()));
+
+  File get _lookFile => File(p.join(root.path, 'gorunum.json'));
+
+  /// How the user had the list of documents last. Not part of backups.
+  Future<ListLook> listLook() async {
+    try {
+      final json =
+          jsonDecode(await _lookFile.readAsString()) as Map<String, Object?>;
+      return (
+        order: DocumentOrder.values.byName(json['order']! as String),
+        grid: json['grid'] == true,
+      );
+    } catch (_) {
+      return defaultLook;
+    }
+  }
+
+  Future<void> saveListLook(ListLook look) async {
+    await root.create(recursive: true);
+    await _replace(
+      _lookFile,
+      jsonEncode({'order': look.order.name, 'grid': look.grid}),
+    );
+  }
 
   Future<ScannedDocument> showOriginal(
     ScannedDocument document,
