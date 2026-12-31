@@ -70,7 +70,7 @@ class BelgeTarayiciApp extends StatelessWidget {
       ),
     );
     return MaterialApp(
-      title: 'Belge Tarayıcı',
+      title: 'Nero Scanner',
       debugShowCheckedModeBanner: false,
       theme: theme(Brightness.light),
       darkTheme: theme(Brightness.dark),

@@ -1,4 +1,4 @@
-# Belge Tarayıcı
+# Nero Scanner
 
 Android telefonlar için sade bir belge tarayıcı.
 
