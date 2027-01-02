@@ -491,10 +491,14 @@ class _DocumentPageState extends State<DocumentPage> {
                           onTap: _sign,
                           child: const Text('İmzala'),
                         ),
-                      CheckedPopupMenuItem(
-                        checked: Night.of(context),
+                      PopupMenuItem(
                         onTap: () => Night.toggle(context),
-                        child: const Text('Gece görünümü'),
+                        child: Row(
+                          children: [
+                            const Expanded(child: Text('Gece görünümü')),
+                            if (Night.of(context)) const Icon(Icons.check),
+                          ],
+                        ),
                       ),
                       if (pages.length > 1)
                         PopupMenuItem(
