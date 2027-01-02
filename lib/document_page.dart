@@ -1,13 +1,19 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'arrange_page.dart';
 import 'document_store.dart';
 import 'export.dart';
 import 'find_in_pages.dart';
+import 'mark_page.dart';
+import 'night.dart';
 import 'ocr.dart';
 import 'page_lines.dart';
+import 'page_marks.dart';
 import 'page_viewer.dart';
 import 'password_dialog.dart';
+import 'pick_pages.dart';
 import 'share.dart';
 import 'sign_page.dart';
 import 'text_page.dart';
@@ -20,7 +26,7 @@ class DocumentPage extends StatefulWidget {
     required this.store,
     required this.sharing,
     required this.readPage,
-    this.startPage = 0,
+    this.startPage,
     this.search = '',
   });
 
@@ -29,8 +35,9 @@ class DocumentPage extends StatefulWidget {
   final Sharing sharing;
   final ReadPageFunction readPage;
 
-  /// Where a search found something.
-  final int startPage;
+  /// Where a search found something. Without it, the document opens where the
+  /// user left it.
+  final int? startPage;
 
   /// What was searched for in all documents, to go on with in this one.
   final String search;
@@ -41,7 +48,16 @@ class DocumentPage extends StatefulWidget {
 
 class _DocumentPageState extends State<DocumentPage> {
   late ScannedDocument _document = widget.document;
-  late int _startPage = widget.startPage;
+  int _startPage = 0;
+
+  /// False until it is known where to start and what is on the pages.
+  bool _ready = false;
+  Map<int, PageMarks> _marks = const {};
+
+  /// The sizes of the pages with marks; the others are not needed.
+  List<Size?> _sizes = const [];
+  final _page = ValueNotifier(0);
+  Timer? _noting;
   int _changes = 0;
 
   /// The lines and picture sizes of all pages while searching, else null.
@@ -53,12 +69,70 @@ class _DocumentPageState extends State<DocumentPage> {
   @override
   void initState() {
     super.initState();
+    _open();
     if (widget.search.trim().isEmpty) return;
     _goOnSearching();
   }
 
+  Future<void> _open() async {
+    final document = _document;
+    final page = widget.startPage ?? await widget.store.lastPage(document);
+    await _loadMarks();
+    if (!mounted) return;
+    setState(() {
+      _page.value = _startPage = page.clamp(
+        0,
+        document.pagePaths.isEmpty ? 0 : document.pagePaths.length - 1,
+      );
+      _ready = true;
+    });
+  }
+
+  Future<void> _loadMarks() async {
+    final document = _document;
+    final marks = await widget.store.savedMarks(document);
+    final sizes = [
+      for (final (index, path) in document.pagePaths.indexed)
+        marks.containsKey(index) ? await widget.store.pageSize(path) : null,
+    ];
+    if (!mounted || document != _document) return;
+    setState(() {
+      _marks = marks;
+      _sizes = sizes;
+    });
+  }
+
+  /// Another document, or this one with other pages.
+  Future<void> _change(ScannedDocument document, int page) async {
+    _notePage();
+    setState(() {
+      _document = document;
+      _page.value = _startPage = page;
+      _marks = const {};
+      _sizes = const [];
+      _changes++;
+    });
+    await _loadMarks();
+  }
+
+  void _turned(int page) {
+    _page.value = page;
+    _noting?.cancel();
+    _noting = Timer(const Duration(milliseconds: 400), _notePage);
+  }
+
+  /// Keeps the place, when it has changed since the last time.
+  void _notePage() {
+    if (_noting == null) return;
+    _noting!.cancel();
+    _noting = null;
+    unawaited(widget.store.saveLastPage(_document, _page.value));
+  }
+
   @override
   void dispose() {
+    _notePage();
+    _page.dispose();
     _query.dispose();
     super.dispose();
   }
@@ -170,6 +244,29 @@ class _DocumentPageState extends State<DocumentPage> {
     );
   }
 
+  Widget _pageNumber(int count) => Positioned(
+    left: 12,
+    bottom: 28,
+    child: IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: .6),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: ValueListenableBuilder(
+            valueListenable: _page,
+            builder: (_, page, _) => Text(
+              '${page + 1} / $count',
+              style: const TextStyle(color: Colors.white),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
   Widget _viewer(List<String> pages) {
     final marks = <int, List<Rect>>{};
     for (final hit in _hits) {
@@ -177,14 +274,13 @@ class _DocumentPageState extends State<DocumentPage> {
     }
     final now = _hits.elementAtOrNull(_hit);
     return PageViewer(
-      key: ValueKey((
-        _document.directory.path,
-        _document.showsOriginal,
-        _changes,
-      )),
+      key: ValueKey((_document.directory.path, _changes)),
       pages: pages,
       startPage: _startPage.clamp(0, pages.length - 1),
-      sizes: _searching?.sizes ?? const [],
+      sizes: _searching?.sizes ?? _sizes,
+      own: _marks,
+      night: Night.of(context),
+      onPage: _turned,
       marks: marks,
       target: now == null ? null : (page: now.page, place: now.boxes.first),
     );
@@ -205,7 +301,7 @@ class _DocumentPageState extends State<DocumentPage> {
       _document,
       !_document.showsOriginal,
     );
-    if (mounted) setState(() => _document = changed);
+    if (mounted) await _change(changed, _page.value);
   }
 
   Future<void> _sharePdf({String? password}) => _guard(
@@ -259,11 +355,45 @@ class _DocumentPageState extends State<DocumentPage> {
     imageCache
       ..clear()
       ..clearLiveImages();
+    await _change(changed, 0);
+  }
+
+  Future<void> _mark() async {
+    final page = await Navigator.of(context).push(
+      MaterialPageRoute<int>(
+        builder: (_) => MarkPage(
+          document: _document,
+          store: widget.store,
+          startPage: _page.value,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _loadMarks();
+    if (page == null || page == _page.value || !mounted) return;
     setState(() {
-      _document = changed;
-      _startPage = 0;
+      _startPage = page;
       _changes++;
     });
+    _turned(page);
+  }
+
+  Future<void> _newPdf() async {
+    final made = await Navigator.of(context).push(
+      MaterialPageRoute<ScannedDocument>(
+        builder: (_) => PickPages(
+          document: _document,
+          save: (pages) => widget.store.copyPages(_document, pages),
+        ),
+      ),
+    );
+    if (made == null || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Yeni PDF kaydedildi. Asıl belge de listede duruyor.'),
+      ),
+    );
+    await _change(made, 0);
   }
 
   Future<void> _sign() async {
@@ -273,10 +403,7 @@ class _DocumentPageState extends State<DocumentPage> {
       ),
     );
     if (signed == null || !mounted) return;
-    setState(() {
-      _document = signed.document;
-      _startPage = signed.page;
-    });
+    unawaited(_change(signed.document, signed.page));
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text(
@@ -328,7 +455,11 @@ class _DocumentPageState extends State<DocumentPage> {
                     itemBuilder: (_) => [
                       PopupMenuItem(
                         onTap: () => _guard(
-                          () => widget.sharing.images(_document),
+                          () => shareImages(
+                            _document,
+                            widget.store,
+                            widget.sharing,
+                          ),
                           'Belge paylaşılamadı.',
                         ),
                         child: const Text('Resim olarak paylaş'),
@@ -360,6 +491,16 @@ class _DocumentPageState extends State<DocumentPage> {
                           onTap: _sign,
                           child: const Text('İmzala'),
                         ),
+                      CheckedPopupMenuItem(
+                        checked: Night.of(context),
+                        onTap: () => Night.toggle(context),
+                        child: const Text('Gece görünümü'),
+                      ),
+                      if (pages.length > 1)
+                        PopupMenuItem(
+                          onTap: _newPdf,
+                          child: const Text('Seçilen sayfalardan yeni PDF'),
+                        ),
                       if (pages.length > 1)
                         PopupMenuItem(
                           onTap: _arrange,
@@ -383,16 +524,40 @@ class _DocumentPageState extends State<DocumentPage> {
               ),
         floatingActionButton: _searching != null
             ? null
-            : FloatingActionButton.extended(
-                onPressed: _openText,
-                icon: const Icon(Icons.text_snippet_outlined),
-                label: const Text('Metne çevir'),
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (pages.isNotEmpty) ...[
+                    FloatingActionButton(
+                      heroTag: 'mark',
+                      onPressed: _ready ? _mark : null,
+                      tooltip: 'Vurgula, çiz, not yaz',
+                      child: const Icon(Icons.edit_outlined),
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  FloatingActionButton.extended(
+                    onPressed: _openText,
+                    icon: const Icon(Icons.text_snippet_outlined),
+                    label: const Text('Metne çevir'),
+                  ),
+                ],
               ),
         body: pages.isEmpty
             ? const Center(child: Text('Bu belgenin sayfaları bulunamadı.'))
             : Column(
                 children: [
-                  Expanded(child: _viewer(pages)),
+                  Expanded(
+                    child: !_ready
+                        ? const SizedBox.expand()
+                        : Stack(
+                            children: [
+                              Positioned.fill(child: _viewer(pages)),
+                              if (pages.length > 1 && _searching == null)
+                                _pageNumber(pages.length),
+                            ],
+                          ),
+                  ),
                   if (_searching != null) _hitBar(),
                 ],
               ),

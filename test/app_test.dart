@@ -7,6 +7,7 @@ import 'package:belge_tarayici/document_order.dart';
 import 'package:belge_tarayici/document_store.dart';
 import 'package:belge_tarayici/main.dart';
 import 'package:belge_tarayici/page_lines.dart';
+import 'package:belge_tarayici/page_marks.dart';
 import 'package:belge_tarayici/page_viewer.dart';
 import 'package:belge_tarayici/pdf_import.dart';
 import 'package:belge_tarayici/photo_album.dart';
@@ -196,6 +197,49 @@ class FakeStore extends DocumentStore {
     return add(pdfPath: null, pagePaths: document.pagePaths, title: 'İmzalı');
   }
 
+  final marks = <String, Map<int, PageMarks>>{};
+
+  @override
+  Future<Map<int, PageMarks>> savedMarks(ScannedDocument document) async =>
+      marks[document.pdfPath] ?? {};
+
+  @override
+  Future<void> saveMarks(
+    ScannedDocument document,
+    Map<int, PageMarks> marks,
+  ) async => this.marks[document.pdfPath] = {...marks};
+
+  final places = <String, int>{};
+
+  @override
+  Future<int> lastPage(ScannedDocument document) async =>
+      places[document.directory.path] ?? 0;
+
+  @override
+  Future<void> saveLastPage(ScannedDocument document, int page) async =>
+      places[document.directory.path] = page;
+
+  bool dark = false;
+
+  @override
+  Future<void> saveNight(bool night) async => dark = night;
+
+  final copied = <List<int>>[];
+
+  @override
+  Future<ScannedDocument> copyPages(
+    ScannedDocument document,
+    List<int> pages, {
+    DateTime? now,
+  }) {
+    copied.add(pages);
+    return add(
+      pdfPath: null,
+      pagePaths: [for (final page in pages) document.pagePaths[page]],
+      title: 'Seçilen',
+    );
+  }
+
   final receipts = <String, Map<int, Receipt>>{};
 
   @override
@@ -290,8 +334,10 @@ class FakeSharing implements Sharing {
       shared.add('tablo $name');
 
   @override
-  Future<void> images(ScannedDocument document) async =>
-      shared.add('resim ${document.name}');
+  Future<void> images(
+    ScannedDocument document, [
+    Future<Uint8List?> Function(int page)? make,
+  ]) async => shared.add('resim ${document.name}');
 
   @override
   Future<void> text(String text) async => shared.add('metin $text');
@@ -445,7 +491,7 @@ void main() {
   });
 
   Future<void> safety(WidgetTester tester, String action, String yes) async {
-    await tester.tap(find.byTooltip('Yedekleme'));
+    await tester.tap(find.byTooltip('Yedek ve görünüm'));
     await tester.pumpAndSettle();
     await tester.tap(find.text(action));
     await tester.pumpAndSettle();
@@ -477,7 +523,7 @@ void main() {
     backup.fails = false;
     await safety(tester, 'Yedekle', 'Yer seç');
     expect(find.text('2 belge yedeklendi.'), findsOneWidget);
-    await tester.tap(find.byTooltip('Yedekleme'));
+    await tester.tap(find.byTooltip('Yedek ve görünüm'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Son yedek:'), findsOneWidget);
   });
@@ -1279,6 +1325,172 @@ void main() {
     await showPage();
     expect(find.text('İmzanı çiz'), findsNothing);
     expect(find.bySemanticsLabel('İmza'), findsOneWidget);
+  });
+
+  /// The page on the screen while marks are made.
+  Finder sheet() => find.byKey(const ValueKey('sheet'));
+
+  testWidgets('marks, draws, notes, erases and takes back', (tester) async {
+    await store.add(pdfPath: null, pagePaths: ['/a.jpg', '/b.jpg']);
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Vurgula, çiz, not yaz'));
+    await tester.pumpAndSettle();
+    PageMarks now([int page = 0]) =>
+        store.marks.values.single[page] ?? PageMarks.none;
+    final corner = tester.getTopLeft(sheet());
+
+    // A marker follows the line of print even when the finger does not.
+    await tester.dragFrom(corner + const Offset(60, 80), const Offset(150, 12));
+    await tester.pumpAndSettle();
+    final marker = now().strokes.single;
+    expect(marker.marker, isTrue);
+    expect(marker.points, hasLength(2));
+    expect(marker.points.first.dy, marker.points.last.dy);
+
+    await tester.tap(find.text('Kalem'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Renk 2'));
+    await tester.pumpAndSettle();
+    await tester.timedDragFrom(
+      corner + const Offset(60, 200),
+      const Offset(120, 60),
+      const Duration(milliseconds: 300),
+    );
+    await tester.pumpAndSettle();
+    expect(now().strokes.last.colour, const Color(0xFFD32F2F));
+    expect(now().strokes.last.points.length, greaterThan(5));
+
+    await tester.tap(find.text('Not'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(corner + const Offset(40, 300));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Sınavda çıkar');
+    await tester.tap(find.text('Kaydet'));
+    await tester.pumpAndSettle();
+    expect(now().notes.single.text, 'Sınavda çıkar');
+    final place = now().notes.single.place;
+    await tester.dragFrom(corner + const Offset(50, 306), const Offset(80, 40));
+    await tester.pumpAndSettle();
+    expect(now().notes.single.place.dx, greaterThan(place.dx + .1));
+    await tester.tap(find.byTooltip('Geri al'));
+    await tester.pumpAndSettle();
+    expect(now().notes.single.place, place);
+
+    await tester.tap(find.text('Silgi'));
+    await tester.pumpAndSettle();
+    await tester.dragFrom(corner + const Offset(120, 60), const Offset(0, 50));
+    await tester.pumpAndSettle();
+    expect(now().strokes.single.marker, isFalse);
+
+    await tester.tap(find.byTooltip('Sonraki sayfa'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Vurgu'));
+    await tester.pumpAndSettle();
+    await tester.dragFrom(corner + const Offset(60, 80), const Offset(150, 0));
+    await tester.pumpAndSettle();
+    expect(now(1).strokes, hasLength(1));
+    await tester.tap(find.text('Bitti'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+    expect(find.byType(PageViewer), findsOneWidget);
+  });
+
+  testWidgets('two fingers enlarge the page and draw nothing', (tester) async {
+    await store.add(pdfPath: null, pagePaths: ['/a.jpg']);
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Vurgula, çiz, not yaz'));
+    await tester.pumpAndSettle();
+    final wide = tester.getRect(sheet()).width;
+    final center = tester.getCenter(sheet());
+    final one = await tester.startGesture(center - const Offset(20, 0));
+    await one.moveBy(const Offset(-10, 0));
+    final two = await tester.startGesture(center + const Offset(20, 0));
+    for (var i = 0; i < 6; i++) {
+      await one.moveBy(const Offset(-10, 0));
+      await two.moveBy(const Offset(10, 0));
+      await tester.pump();
+    }
+    await one.up();
+    await two.up();
+    await tester.pumpAndSettle();
+    expect(store.marks, isEmpty);
+    expect(tester.getRect(sheet()).width, greaterThan(wide * 1.3));
+  });
+
+  testWidgets('opens a document where it was left', (tester) async {
+    await store.add(
+      pdfPath: null,
+      pagePaths: [for (var i = 0; i < 20; i++) '/$i.jpg'],
+    );
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 20'), findsOneWidget);
+    await tester.drag(find.byType(PageViewer), const Offset(0, -900));
+    await tester.pumpAndSettle();
+    final left = store.places.values.singleOrNull;
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    final page = store.places.values.single;
+    expect(left ?? page, page);
+    expect(page, greaterThan(3));
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('${page + 1} / 20'), findsOneWidget);
+    expect(tester.getTopLeft(find.byKey(ValueKey('/$page.jpg'))).dy, 68);
+  });
+
+  testWidgets('the night view darkens the app and the pages', (tester) async {
+    await store.add(pdfPath: null, pagePaths: ['/a.jpg']);
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ColorFiltered), findsNothing);
+    await choose(tester, 'Gece görünümü');
+    expect(find.byType(ColorFiltered), findsOneWidget);
+    expect(store.dark, isTrue);
+    expect(
+      Theme.of(tester.element(find.byType(PageViewer))).brightness,
+      Brightness.dark,
+    );
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Yedek ve görünüm'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Gece görünümü'));
+    await tester.pumpAndSettle();
+    expect(store.dark, isFalse);
+  });
+
+  testWidgets('makes a new PDF of chosen pages', (tester) async {
+    await store.add(
+      pdfPath: null,
+      pagePaths: [for (var i = 0; i < 8; i++) '/$i.jpg'],
+    );
+    await start(tester, twoPages);
+    await tester.tap(find.text('Tarama 1'));
+    await tester.pumpAndSettle();
+    await choose(tester, 'Seçilen sayfalardan yeni PDF');
+    Finder tile(int page) => find.byKey(ValueKey(page));
+    await tester.tap(tile(5));
+    await tester.tap(tile(1));
+    await tester.longPress(tile(3));
+    await tester.tap(tile(5));
+    await tester.tap(tile(0));
+    await tester.pumpAndSettle();
+    expect(find.text('4 sayfa seçili'), findsOneWidget);
+    await tester.tap(find.text('PDF yap'));
+    await tester.pumpAndSettle();
+    expect(store.copied, [
+      [0, 1, 2, 3],
+    ]);
+    expect(find.text('Seçilen 2'), findsOneWidget);
+    expect(find.text('1 / 4'), findsOneWidget);
+    expect(store.documents, hasLength(2));
   });
 
   testWidgets('shares a PDF with a password', (tester) async {

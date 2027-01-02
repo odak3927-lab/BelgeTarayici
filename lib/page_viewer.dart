@@ -4,6 +4,8 @@ import 'dart:ui' show clampDouble;
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'page_marks.dart';
+
 /// Pages one under the other. Pinch or double tap to zoom.
 ///
 /// The list and the zoom would compete for the same finger movements. So the
@@ -17,6 +19,9 @@ class PageViewer extends StatefulWidget {
     this.sizes = const [],
     this.marks = const {},
     this.target,
+    this.own = const {},
+    this.night = false,
+    this.onPage,
   });
 
   final List<String> pages;
@@ -33,6 +38,15 @@ class PageViewer extends StatefulWidget {
 
   /// The place to show now. It is marked more strongly than the others.
   final ({int page, Rect place})? target;
+
+  /// What the user has drawn and noted, by page. Needs the page's size.
+  final Map<int, PageMarks> own;
+
+  /// Whether paper is dark and print light.
+  final bool night;
+
+  /// Hears which page is now being read.
+  final void Function(int page)? onPage;
 
   @override
   State<PageViewer> createState() => _PageViewerState();
@@ -56,6 +70,27 @@ class _PageViewerState extends State<PageViewer>
   bool _wasEnlarged = false;
 
   late int _start = widget.startPage;
+  late int _shown = widget.startPage;
+  final _keys = <int, GlobalKey>{};
+
+  /// Finds the page that is a little above the middle of the screen.
+  void _notePage() {
+    final tell = widget.onPage;
+    if (tell == null || !mounted) return;
+    final area = context.findRenderObject()! as RenderBox;
+    final line = area.size.height * .4;
+    for (final MapEntry(key: page, value: key) in _keys.entries) {
+      final box = key.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) continue;
+      final top = box.localToGlobal(Offset.zero, ancestor: area).dy;
+      final bottom = box
+          .localToGlobal(Offset(0, box.size.height), ancestor: area)
+          .dy;
+      if (top > line || bottom <= line) continue;
+      if (page != _shown) tell(_shown = page);
+      return;
+    }
+  }
 
   @override
   void didUpdateWidget(PageViewer old) {
@@ -159,8 +194,9 @@ class _PageViewerState extends State<PageViewer>
   static const _startKey = ValueKey('start');
 
   Widget _page(int index) => Padding(
+    key: _keys[index] ??= GlobalKey(),
     padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-    child: _PageImage(
+    child: ShownPage(
       key: ValueKey(widget.pages[index]),
       path: widget.pages[index],
       label: 'Sayfa ${index + 1}',
@@ -169,6 +205,8 @@ class _PageViewerState extends State<PageViewer>
       size: widget.sizes.elementAtOrNull(index),
       marks: widget.marks[index] ?? const [],
       strong: widget.target?.page == index ? widget.target!.place : null,
+      own: widget.own[index] ?? PageMarks.none,
+      night: widget.night,
     ),
   );
 
@@ -198,24 +236,36 @@ class _PageViewerState extends State<PageViewer>
               onInteractionStart: (_) => _lastTop = _top,
               onInteractionUpdate: (details) =>
                   _moveOn(details, area.maxHeight),
-              child: CustomScrollView(
-                controller: _scroll,
-                physics: _zooming ? const NeverScrollableScrollPhysics() : null,
-                // Its start is where the list begins, however high the pages
-                // above it turn out to be.
-                center: _startKey,
-                slivers: [
-                  SliverList.builder(
-                    itemCount: start,
-                    itemBuilder: (_, index) => _page(start - 1 - index),
-                  ),
-                  SliverList.builder(
-                    key: _startKey,
-                    itemCount: widget.pages.length - start,
-                    itemBuilder: (_, index) => _page(start + index),
-                  ),
-                  const SliverToBoxAdapter(child: SizedBox(height: 84)),
-                ],
+              onInteractionEnd: (_) => _notePage(),
+              child: NotificationListener<ScrollUpdateNotification>(
+                onNotification: (_) {
+                  // The pages move in this frame, and are in place after it.
+                  WidgetsBinding.instance.addPostFrameCallback(
+                    (_) => _notePage(),
+                  );
+                  return false;
+                },
+                child: CustomScrollView(
+                  controller: _scroll,
+                  physics: _zooming
+                      ? const NeverScrollableScrollPhysics()
+                      : null,
+                  // Its start is where the list begins, however high the pages
+                  // above it turn out to be.
+                  center: _startKey,
+                  slivers: [
+                    SliverList.builder(
+                      itemCount: start,
+                      itemBuilder: (_, index) => _page(start - 1 - index),
+                    ),
+                    SliverList.builder(
+                      key: _startKey,
+                      itemCount: widget.pages.length - start,
+                      itemBuilder: (_, index) => _page(start + index),
+                    ),
+                    const SliverToBoxAdapter(child: SizedBox(height: 84)),
+                  ],
+                ),
               ),
             ),
           ),
@@ -230,15 +280,17 @@ class _PageViewerState extends State<PageViewer>
 /// Some phones draw nothing at all, without an error, when a picture is too
 /// large for their graphics chip. So a moderate size is always there, and the
 /// sharp one only covers it.
-class _PageImage extends StatelessWidget {
-  const _PageImage({
+class ShownPage extends StatelessWidget {
+  const ShownPage({
     super.key,
     required this.path,
     required this.label,
     required this.sharp,
     required this.size,
-    required this.marks,
-    required this.strong,
+    this.marks = const [],
+    this.strong,
+    this.own = PageMarks.none,
+    this.night = false,
   });
 
   final String path;
@@ -247,6 +299,16 @@ class _PageImage extends StatelessWidget {
   final Size? size;
   final List<Rect> marks;
   final Rect? strong;
+  final PageMarks own;
+  final bool night;
+
+  /// Turns light into dark but keeps the hue, and white paper not quite black.
+  static const _dark = ColorFilter.matrix([
+    .488, -1.216, -.122, 0, 234.6, //
+    -.362, -.366, -.122, 0, 234.6, //
+    -.362, -1.216, .728, 0, 234.6, //
+    0, 0, 0, 1, 0, //
+  ]);
 
   ImageProvider _image(int width, int height) => ResizeImage(
     FileImage(File(path)),
@@ -261,7 +323,10 @@ class _PageImage extends StatelessWidget {
   };
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      night ? ColorFiltered(colorFilter: _dark, child: _stack()) : _stack();
+
+  Widget _stack() {
     return Stack(
       children: [
         Image(
@@ -285,6 +350,8 @@ class _PageImage extends StatelessWidget {
               errorBuilder: (_, _, _) => const SizedBox.shrink(),
             ),
           ),
+        if (size != null && !own.isEmpty)
+          Positioned.fill(child: CustomPaint(painter: MarksPainter(own))),
         if (marks.isNotEmpty)
           Positioned.fill(
             child: CustomPaint(painter: _MarkPainter(marks, strong)),
@@ -292,6 +359,19 @@ class _PageImage extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Draws what the user has put on a page.
+class MarksPainter extends CustomPainter {
+  const MarksPainter(this.marks);
+
+  final PageMarks marks;
+
+  @override
+  void paint(Canvas canvas, Size size) => marks.paint(canvas, size);
+
+  @override
+  bool shouldRepaint(MarksPainter old) => old.marks != marks;
 }
 
 /// Colours the found places like a text marker.

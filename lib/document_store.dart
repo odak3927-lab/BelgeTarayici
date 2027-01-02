@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:ui' show ImageDescriptor, ImmutableBuffer, Rect, Size;
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,8 @@ import 'package:path/path.dart' as p;
 import 'document_fixer.dart';
 import 'document_order.dart';
 import 'page_lines.dart';
+import 'page_marks.dart';
+import 'pdf_rewriter.dart';
 import 'photo_album.dart';
 import 'print_fixer.dart';
 import 'receipt.dart';
@@ -221,6 +224,31 @@ class DocumentStore {
     DateTime? now,
   }) => _combine(pages, name: name, folder: folder, now: now);
 
+  /// Makes a new document from the [pages] of [document]; that one stays as it
+  /// is. Pages of an imported PDF stay as sharp as they are in it.
+  Future<ScannedDocument> copyPages(
+    ScannedDocument document,
+    List<int> pages, {
+    DateTime? now,
+  }) async {
+    Uint8List? pdf;
+    if (document.imported) {
+      final path = document.pdfPath, count = document.pagePaths.length;
+      try {
+        pdf = await _pickFrom(path, count, pages);
+      } catch (error) {
+        debugPrint('The new PDF is made of pictures: $error');
+      }
+    }
+    return _combine(
+      [for (final page in pages) (document: document, page: page)],
+      name: '${document.name} (${pageList(pages)})',
+      folder: document.folder,
+      now: now,
+      pdf: pdf,
+    );
+  }
+
   /// Makes a copy of [document] with [signature] on one [page]. [place] is
   /// measured in parts of the page's width and height.
   Future<ScannedDocument> addSigned(
@@ -252,6 +280,7 @@ class DocumentStore {
     String? folder,
     DateTime? now,
     ({int page, Uint8List jpeg})? instead,
+    Uint8List? pdf,
   }) async {
     final createdAt = now ?? DateTime.now();
     final id = createdAt.microsecondsSinceEpoch.toString();
@@ -284,8 +313,15 @@ class DocumentStore {
         placed.add((image: image, layout: from == null ? null : layout));
       }
       await File(p.join(pending.path, pdfFileName))
-          .writeAsBytes(await buildPdf(placed));
-      await _writeMeta(pending, name, createdAt, false, folder);
+          .writeAsBytes(pdf ?? await buildPdf(placed));
+      await _writeMeta(
+        pending,
+        name,
+        createdAt,
+        false,
+        folder,
+        imported: pdf != null,
+      );
       final made = (await _read(pending))!;
       // Where a page was not read yet, all are read later.
       final words = [
@@ -303,6 +339,14 @@ class DocumentStore {
           lines.contains(null) ? null : lines.nonNulls.toList(),
         );
       }
+      final marks = <String, Map<int, PageMarks>>{};
+      for (final (:document, page: _) in pages) {
+        marks[document.pdfPath] ??= await savedMarks(document);
+      }
+      await saveMarks(made, {
+        for (final (index, (:document, :page)) in pages.indexed)
+          index: ?marks[document.pdfPath]![page],
+      });
       final saved = await pending.rename(p.join(root.path, id));
       return (await _read(saved))!;
     } catch (_) {
@@ -360,6 +404,10 @@ class DocumentStore {
           placed.add((image: image, layout: layout));
         }
         await File(target).writeAsBytes(await buildPdf(placed));
+        final marks = await savedMarks(version);
+        await saveMarks(version.movedTo(pending), {
+          for (final (index, page) in pages.indexed) index: ?marks[page],
+        });
         final words = await savedText(version);
         if (words == null || words.length != version.pagePaths.length) continue;
         final lines = await savedLines(version);
@@ -588,6 +636,81 @@ class DocumentStore {
             '$key': value.toJson(),
         }),
       );
+
+  File _marksFile(ScannedDocument document) =>
+      File('${p.withoutExtension(document.pdfPath)}.notlar.json');
+
+  /// What the user has drawn and noted on the version of [document] now shown,
+  /// by page.
+  Future<Map<int, PageMarks>> savedMarks(ScannedDocument document) async {
+    final file = _marksFile(document);
+    if (document.isAlbum || !await file.exists()) return {};
+    try {
+      final json =
+          jsonDecode(await file.readAsString()) as Map<String, Object?>;
+      return {
+        for (final MapEntry(:key, :value) in json.entries)
+          int.parse(key): PageMarks.fromJson(value! as Map<String, Object?>),
+      };
+    } catch (error) {
+      debugPrint('Unreadable marks in ${file.path}: $error');
+      return {};
+    }
+  }
+
+  Future<void> saveMarks(
+    ScannedDocument document,
+    Map<int, PageMarks> marks,
+  ) async {
+    final file = _marksFile(document);
+    final some = {
+      for (final MapEntry(:key, :value) in marks.entries)
+        if (!value.isEmpty) '$key': value.toJson(),
+    };
+    if (some.isNotEmpty) return _replace(file, jsonEncode(some));
+    if (await file.exists()) await file.delete();
+  }
+
+  File _placeFile(ScannedDocument document) =>
+      File(p.join(document.directory.path, 'kalinan.txt'));
+
+  /// The page on which the user left [document], counted from zero.
+  Future<int> lastPage(ScannedDocument document) async {
+    try {
+      return int.parse(await _placeFile(document).readAsString());
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  Future<void> saveLastPage(ScannedDocument document, int page) async {
+    try {
+      await _replace(_placeFile(document), '$page');
+    } on FileSystemException catch (error) {
+      // Only a comfort; the document itself is not touched.
+      debugPrint('The page was not noted: $error');
+    }
+  }
+
+  File get _nightFile => File(p.join(root.path, 'gece.txt'));
+
+  /// Whether the user has switched on the night view.
+  Future<bool> night() async {
+    try {
+      return await _nightFile.exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> saveNight(bool night) async {
+    if (night) {
+      await root.create(recursive: true);
+      await _nightFile.writeAsString('1');
+    } else if (await _nightFile.exists()) {
+      await _nightFile.delete();
+    }
+  }
 
   File get _signatureFile => File(p.join(root.path, 'imza.json'));
 
@@ -893,6 +1016,28 @@ class DocumentStore {
       imported: imported,
     );
   }
+}
+
+Future<Uint8List> _pickFrom(String path, int count, List<int> pages) =>
+    Isolate.run(
+      () async => pickPages(await File(path).readAsBytes(), count, pages),
+    );
+
+/// The numbers of [pages], which count from zero, in few words: "sayfa 2, 5-7".
+String pageList(List<int> pages) {
+  final parts = <String>[];
+  for (var i = 0; i < pages.length; i++) {
+    final first = i;
+    while (i + 1 < pages.length && pages[i + 1] == pages[i] + 1) {
+      i++;
+    }
+    parts.add(
+      first == i ? '${pages[i] + 1}' : '${pages[first] + 1}-${pages[i] + 1}',
+    );
+  }
+  return parts.length > 4
+      ? '${pages.length} sayfa'
+      : 'sayfa ${parts.join(', ')}';
 }
 
 String defaultName(DateTime time, [String title = 'Tarama']) =>

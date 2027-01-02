@@ -54,7 +54,12 @@ class Sharing {
       _files({'': shareName(document.name, '.docx')}, (_) async => file);
 
   /// Every page as a separate picture, for example a scanned photo.
-  Future<void> images(ScannedDocument document) {
+  ///
+  /// [make] may give a picture to send in place of the saved one.
+  Future<void> images(
+    ScannedDocument document, [
+    Future<Uint8List?> Function(int page)? make,
+  ]) {
     final pages = document.pagePaths;
     return _files({
       for (final (index, path) in pages.indexed)
@@ -62,7 +67,7 @@ class Sharing {
           pages.length == 1 ? document.name : '${document.name} ${index + 1}',
           '.jpg',
         ),
-    });
+    }, make == null ? null : (path) => make(pages.indexOf(path)));
   }
 
   Future<void> text(String text) =>

@@ -10,6 +10,7 @@ import 'card_page.dart';
 import 'document_store.dart';
 import 'gallery.dart';
 import 'home_page.dart';
+import 'night.dart';
 import 'ocr.dart';
 import 'pdf_import.dart';
 import 'received_files.dart';
@@ -19,9 +20,12 @@ import 'share.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final documents = await getApplicationDocumentsDirectory();
+  final store = DocumentStore(Directory(p.join(documents.path, 'taramalar')));
+  final night = await store.night();
   runApp(
     BelgeTarayiciApp(
-      store: DocumentStore(Directory(p.join(documents.path, 'taramalar'))),
+      store: store,
+      night: night,
       scan: scanOnPhone,
       captureCard: captureCardOnPhone,
       sharing: const Sharing(),
@@ -33,9 +37,9 @@ Future<void> main() async {
 
 /// Shown on the home screen, so that it is clear which version is installed.
 /// Must match pubspec.yaml; a test checks it.
-const appVersion = '1.21.0';
+const appVersion = '1.22.0';
 
-class BelgeTarayiciApp extends StatelessWidget {
+class BelgeTarayiciApp extends StatefulWidget {
   const BelgeTarayiciApp({
     super.key,
     required this.store,
@@ -48,6 +52,7 @@ class BelgeTarayiciApp extends StatelessWidget {
     this.takePhotos = takePhotosOnPhone,
     this.importPdf = importPdfOnPhone,
     this.inbox = const Inbox(),
+    this.night = false,
   });
 
   final DocumentStore store;
@@ -61,6 +66,23 @@ class BelgeTarayiciApp extends StatelessWidget {
   final ImportPdfFunction importPdf;
   final Inbox inbox;
 
+  /// Whether the night view was on the last time.
+  final bool night;
+
+  @override
+  State<BelgeTarayiciApp> createState() => _BelgeTarayiciAppState();
+}
+
+class _BelgeTarayiciAppState extends State<BelgeTarayiciApp> {
+  late final ValueNotifier<bool> _night = ValueNotifier(widget.night)
+    ..addListener(() => widget.store.saveNight(_night.value).ignore());
+
+  @override
+  void dispose() {
+    _night.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     ThemeData theme(Brightness brightness) => ThemeData(
@@ -69,26 +91,35 @@ class BelgeTarayiciApp extends StatelessWidget {
         brightness: brightness,
       ),
     );
-    return MaterialApp(
-      title: 'Nero Scanner',
-      debugShowCheckedModeBanner: false,
-      theme: theme(Brightness.light),
-      darkTheme: theme(Brightness.dark),
-      locale: const Locale('tr'),
-      supportedLocales: const [Locale('tr')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      home: HomePage(
-        version: appVersion,
-        store: store,
-        scan: scan,
-        captureCard: captureCard,
-        sharing: sharing,
-        readPage: readPage,
-        backup: backup,
-        gallery: gallery,
-        takePhotos: takePhotos,
-        importPdf: importPdf,
-        inbox: inbox,
+    return Night(
+      notifier: _night,
+      child: ValueListenableBuilder(
+        valueListenable: _night,
+        builder: (_, night, home) => MaterialApp(
+          title: 'Nerox',
+          debugShowCheckedModeBanner: false,
+          theme: theme(Brightness.light),
+          darkTheme: theme(Brightness.dark),
+          // Otherwise as the phone is set.
+          themeMode: night ? ThemeMode.dark : ThemeMode.system,
+          locale: const Locale('tr'),
+          supportedLocales: const [Locale('tr')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: home,
+        ),
+        child: HomePage(
+          version: appVersion,
+          store: widget.store,
+          scan: widget.scan,
+          captureCard: widget.captureCard,
+          sharing: widget.sharing,
+          readPage: widget.readPage,
+          backup: widget.backup,
+          gallery: widget.gallery,
+          takePhotos: widget.takePhotos,
+          importPdf: widget.importPdf,
+          inbox: widget.inbox,
+        ),
       ),
     );
   }

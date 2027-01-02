@@ -9,6 +9,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import 'card_fixer.dart';
 import 'page_lines.dart';
+import 'page_marks.dart';
 import 'pdf_password.dart';
 
 /// A PDF of [pages].
@@ -16,12 +17,13 @@ import 'pdf_password.dart';
 /// The [lines] read on every page are laid invisibly over the picture, so that
 /// the PDF can be searched and its text selected. This needs a [font] that has
 /// a shape without area for every character. With a [password] the PDF opens
-/// only with that.
+/// only with that. [marks], by page, are drawn on top.
 Future<Uint8List> buildPdf(
   List<PdfPageSource> pages, {
   List<List<PageLine>> lines = const [],
   ByteData? font,
   String? password,
+  Map<int, MarkDrawing> marks = const {},
 }) => Isolate.run(() async {
   final pdf = pw.Document();
   if (password != null) {
@@ -57,6 +59,11 @@ Future<Uint8List> buildPdf(
                   size.y,
                 ),
               ),
+            if (marks[index] case final drawing?)
+              pw.CustomPaint(
+                painter: (canvas, size) =>
+                    _mark(canvas, pdf.document, drawing, size),
+              ),
           ],
         ),
       ),
@@ -64,6 +71,58 @@ Future<Uint8List> buildPdf(
   }
   return pdf.save();
 });
+
+void _mark(
+  PdfGraphics canvas,
+  PdfDocument document,
+  MarkDrawing drawing,
+  PdfPoint size,
+) {
+  final sx = size.x / drawing.size.width, sy = size.y / drawing.size.height;
+  for (final (:line, :colour, :width, :marker) in drawing.strokes) {
+    if (line.isEmpty) continue;
+    canvas
+      ..saveContext()
+      ..setStrokeColor(PdfColor.fromInt(colour))
+      ..setLineWidth(width * sx)
+      ..setLineCap(marker ? PdfLineCap.butt : PdfLineCap.round)
+      ..setLineJoin(PdfLineJoin.round);
+    if (marker) {
+      canvas.setGraphicState(
+        const PdfGraphicState(blendMode: PdfBlendMode.multiply),
+      );
+    }
+    canvas.moveTo(line.first.dx * sx, size.y - line.first.dy * sy);
+    for (final point in line.length == 1 ? line : line.skip(1)) {
+      canvas.lineTo(point.dx * sx, size.y - point.dy * sy);
+    }
+    canvas
+      ..strokePath()
+      ..restoreContext();
+  }
+  for (final (:box, :width, :height, :rgb) in drawing.notes) {
+    final rgba = Uint8List(width * height * 4);
+    for (var i = 0, j = 0; i < rgb.length; i += 3, j += 4) {
+      rgba[j] = rgb[i];
+      rgba[j + 1] = rgb[i + 1];
+      rgba[j + 2] = rgb[i + 2];
+      rgba[j + 3] = 255;
+    }
+    canvas.drawImage(
+      PdfImage(
+        document,
+        image: rgba,
+        width: width,
+        height: height,
+        alpha: false,
+      ),
+      box.left * sx,
+      size.y - box.bottom * sy,
+      box.width * sx,
+      box.height * sy,
+    );
+  }
+}
 
 pw.Widget _placed(PlacedPicture part, PdfPageFormat format) {
   final image = pw.MemoryImage(part.jpeg);

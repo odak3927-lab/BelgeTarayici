@@ -1,9 +1,15 @@
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 
 import 'document_store.dart';
 import 'ocr.dart';
 import 'page_lines.dart';
+import 'page_marks.dart';
+import 'pdf_rewriter.dart';
 import 'receipt_page.dart';
 import 'searchable_pdf.dart';
 import 'share.dart';
@@ -45,25 +51,76 @@ Future<void> sharePdfs(
     if (go != true) return;
   }
   await sharing.pdfs(documents, (document) async {
+    final marks = await _drawings(document, store);
     // A PDF from elsewhere is sharper than pictures of its pages.
-    if (document.imported && password == null) return null;
-    final read = lines[document.pdfPath];
+    if (document.imported && password == null) {
+      if (marks.isEmpty) return null;
+      try {
+        return await _markOriginal(
+          document.pdfPath,
+          document.pagePaths.length,
+          marks,
+        );
+      } catch (error) {
+        debugPrint('Marks go on pictures of the pages: $error');
+      }
+    }
+    final read =
+        lines[document.pdfPath] ??
+        (document.imported ? await store.savedLines(document) : null);
     final empty = read == null || read.every((page) => page.isEmpty);
-    if (empty && password == null) return null;
+    if (empty && password == null && marks.isEmpty) return null;
     try {
       return await buildPdf(
         await store.pdfPages(document),
         lines: read ?? const [],
         font: await rootBundle.load('assets/font/bos.ttf'),
         password: password,
+        marks: marks,
       );
     } catch (error, stack) {
-      // Never without the password that the user asked for.
-      if (password != null) rethrow;
+      // Never without the password that the user asked for, or the notes.
+      if (password != null || marks.isNotEmpty) rethrow;
       // The PDF as it was saved is better than none.
       debugPrint('Searchable PDF failed: $error\n$stack');
       return null;
     }
+  });
+}
+
+Future<Uint8List> _markOriginal(
+  String path,
+  int pages,
+  Map<int, MarkDrawing> marks,
+) => Isolate.run(
+  () async => markPdf(await File(path).readAsBytes(), pages, marks),
+);
+
+Future<Map<int, MarkDrawing>> _drawings(
+  ScannedDocument document,
+  DocumentStore store,
+) async {
+  final drawings = <int, MarkDrawing>{};
+  for (final MapEntry(key: page, value: marks) in (await store.savedMarks(
+    document,
+  )).entries) {
+    final path = document.pagePaths.elementAtOrNull(page);
+    final size = path == null ? null : await store.pageSize(path);
+    if (size != null) drawings[page] = await drawMarks(marks, size);
+  }
+  return drawings;
+}
+
+/// Shares the pages of [document] as pictures, with the user's notes on them.
+Future<void> shareImages(
+  ScannedDocument document,
+  DocumentStore store,
+  Sharing sharing,
+) async {
+  final marks = await store.savedMarks(document);
+  await sharing.images(document, (page) async {
+    final own = marks[page];
+    return own == null ? null : markPicture(document.pagePaths[page], own);
   });
 }
 

@@ -16,6 +16,7 @@ import 'export.dart';
 import 'folder_dialogs.dart';
 import 'gallery.dart';
 import 'name_dialog.dart';
+import 'night.dart';
 import 'ocr.dart';
 import 'pdf_import.dart';
 import 'photo_album.dart';
@@ -25,7 +26,7 @@ import 'share.dart';
 import 'text_page.dart';
 import 'text_search.dart';
 
-enum _Safety { save, restore }
+enum _Safety { night, save, restore }
 
 enum _Action { text, share, move, rename, delete }
 
@@ -624,7 +625,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _open(
     ScannedDocument document, {
-    int startPage = 0,
+    int? startPage,
     String search = '',
   }) => _show(
     document,
@@ -963,9 +964,10 @@ class _HomePageState extends State<HomePage> {
                 ),
                 PopupMenuButton<_Safety>(
                   enabled: !_scanning,
-                  tooltip: 'Yedekleme',
-                  icon: const Icon(Icons.settings_backup_restore),
+                  tooltip: 'Yedek ve görünüm',
+                  icon: const Icon(Icons.settings_outlined),
                   onSelected: (action) => switch (action) {
+                    _Safety.night => Night.toggle(context),
                     _Safety.save => _backUp(),
                     _Safety.restore => _restore(),
                   },
@@ -989,6 +991,17 @@ class _HomePageState extends State<HomePage> {
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(Icons.settings_backup_restore),
                         title: Text('Yedekten geri yükle'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: _Safety.night,
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.dark_mode_outlined),
+                        title: const Text('Gece görünümü'),
+                        trailing: Night.of(context)
+                            ? const Icon(Icons.check)
+                            : null,
                       ),
                     ),
                   ],
@@ -1300,7 +1313,7 @@ class _HomePageState extends State<HomePage> {
             ),
       selected: chosen?.contains(document.directory.path) ?? false,
       onTap: () => chosen == null
-          ? _open(document, startPage: page ?? 0, search: _search.text)
+          ? _open(document, startPage: page, search: _search.text)
           : _choose(document),
       onLongPress: () => _choose(document),
       trailing: _button(document),

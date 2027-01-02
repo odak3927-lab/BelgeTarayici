@@ -1,4 +1,4 @@
-# Nero Scanner
+# Nerox
 
 Android telefonlar için sade bir belge tarayıcı.
 
@@ -15,6 +15,9 @@ Android telefonlar için sade bir belge tarayıcı.
 - Belgelerin adında ve içindeki yazıda arar, bulduğu sayfayı açar.
 - Açık belgenin içinde arar, bulduğu yerleri sayfada işaretler.
 - Belgeleri tek belgede birleştirir, sayfaların sırasını değiştirir, sayfa siler.
+- Sayfaların üzerinde parmakla vurgu, çizim ve kısa not yapılır. Sayfanın kendisi değişmez; notlar sonradan silinebilir, paylaşılan PDF'te ve resimlerde görünür.
+- Belgeyi kaldığı sayfadan açar. Gece görünümü uygulamayı ve sayfaları koyulaştırır.
+- Seçilen sayfalardan yeni bir PDF yapar. İçe aktarılmış bir PDF'in yazısı orada da yazı olarak kalır.
 - Belgeye parmakla çizilen imzayı koyar.
 - PDF'i şifreleyerek paylaşır (AES-256).
 - Fişlerdeki işyeri, tarih, KDV, toplam ve ürünleri Excel tablosuna aktarır.
